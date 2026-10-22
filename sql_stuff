@@ -1,0 +1,29 @@
+CREATE TABLE inv_data (
+    time_stamp timestamp, -- timestamp of the data
+    devPort int,
+    L1InvCurr int,
+    L1ChrgCurr int,
+    L1GenInputV int,
+    L1OutV int,
+    L2InvCurr int,
+    L2ChrgCurr int,
+    L2GenInputV int,
+    L2OutV int,
+    InvOpMode int,
+    InvErrCode int,
+    InvACMode int,
+    InvBattV int
+    );
+
+CREATE TABLE cc_data (
+    time_stamp timestamp, -- timestamp of the data
+    devPort int,
+    ccCurr int,
+    pvCurr int,
+    pvVolt int,
+    dailyKWh int,
+    ccAmps int,
+    ccMode int,
+    ccBattVolt int,
+    dailyAh int
+);
