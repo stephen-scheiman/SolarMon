@@ -47,8 +47,8 @@ class Pipeline:
 
 
 def _make_pipeline(s: Settings, fmt: str, record: bool) -> Pipeline:
-    hub = Hub(stale_after=timedelta(seconds=s.stale_after_s))
-    return Pipeline(hub, Renderer(fmt), RawRecorder(s.raw_dir) if record else None)
+    hub = Hub(stale_after=timedelta(seconds=s.stale_after_s), names=s.device_names)
+    return Pipeline(hub, Renderer(fmt, settings=s), RawRecorder(s.raw_dir) if record else None)
 
 
 # ---------------------------------------------------------------------- run
@@ -154,6 +154,16 @@ def cmd_info(s: Settings, args) -> int:
     print(f"config:      {s.config_file} ({'present' if s.config_file.exists() else 'defaults'})")
     print(f"raw capture: {s.raw_dir}")
     print(f"UDP:         {s.udp_bind}:{s.udp_port}")
+    names = ", ".join(f"{p:02d} {n}" for p, n in sorted(s.device_names.items())) or "(none)"
+    print(f"devices:     {names}")
+    shunts = ", ".join(f"{k} {v or 'unused'}" for k, v in s.shunt_labels.items())
+    print(f"shunts:      {shunts}; battery shunt {s.battery_shunt or '(none)'}")
+    print(
+        f"battery:     {s.battery_capacity_ah or '?'} Ah {s.battery_chemistry or ''}; "
+        f"temperature sensor {'yes' if s.has_temperature_sensor else 'no'}"
+    )
+    print(f"system:      {'grid-connected' if s.has_grid else 'off-grid (generator only)'}")
+    print(f"retention:   {s.full_detail_days} days of full detail")
     return 0
 
 

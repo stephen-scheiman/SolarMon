@@ -1,13 +1,18 @@
-"""Settings: defaults, overridden by $SOLARMON_HOME/config.toml, then environment variables."""
+"""Settings: defaults, overridden by $SOLARMON_HOME/config.toml, then environment variables.
+
+Installation facts (device names, shunt roles, battery size) live in config.toml, not in
+code. See config.example.toml in the repository.
+"""
 
 from __future__ import annotations
 
 import os
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_HOME = Path.home() / "Library" / "Application Support" / "SolarMon"
+UNUSED = {"", "unused", "none", "off"}
 
 
 @dataclass
@@ -16,6 +21,18 @@ class Settings:
     udp_bind: str = "0.0.0.0"
     udp_port: int = 57027
     stale_after_s: float = 10.0
+    # Installation
+    device_names: dict[int, str] = field(default_factory=dict)  # HUB port -> name
+    shunt_labels: dict[str, str | None] = field(
+        default_factory=lambda: {"A": "Shunt A", "B": "Shunt B", "C": "Shunt C"}
+    )  # None = unused (hidden)
+    battery_shunt: str | None = None  # which shunt measures net battery current
+    battery_capacity_ah: float | None = None
+    battery_chemistry: str | None = None
+    has_temperature_sensor: bool = True  # False: ignore the FNDC's battery temperature
+    has_grid: bool = True  # False: off-grid; the only AC source is a generator
+    # Storage (used from M2)
+    full_detail_days: int = 30
 
     @property
     def raw_dir(self) -> Path:
@@ -26,14 +43,41 @@ class Settings:
         return self.home / "config.toml"
 
 
+def apply_config(s: Settings, data: dict) -> Settings:
+    """Apply a parsed config.toml to settings."""
+    udp = data.get("udp", {})
+    s.udp_bind = udp.get("bind", s.udp_bind)
+    s.udp_port = int(udp.get("port", s.udp_port))
+    s.stale_after_s = float(data.get("stale_after_s", s.stale_after_s))
+
+    s.device_names = {int(port): str(name) for port, name in data.get("devices", {}).items()}
+
+    shunts = data.get("shunts", {})
+    for key in "ABC":
+        if key in shunts:
+            label = str(shunts[key]).strip()
+            s.shunt_labels[key] = None if label.lower() in UNUSED else label
+    battery = data.get("battery", {})
+    s.battery_shunt = battery.get("shunt", s.battery_shunt)
+    if s.battery_shunt is not None:
+        s.battery_shunt = str(s.battery_shunt).upper()
+        if s.battery_shunt not in "ABC" or len(s.battery_shunt) != 1:
+            raise ValueError(f"[battery] shunt must be A, B or C, not {battery['shunt']!r}")
+    if "capacity_ah" in battery:
+        s.battery_capacity_ah = float(battery["capacity_ah"])
+    s.battery_chemistry = battery.get("chemistry", s.battery_chemistry)
+    s.has_temperature_sensor = bool(battery.get("temperature_sensor", s.has_temperature_sensor))
+
+    s.has_grid = bool(data.get("system", {}).get("grid", s.has_grid))
+
+    s.full_detail_days = int(data.get("storage", {}).get("full_detail_days", s.full_detail_days))
+    return s
+
+
 def load_settings() -> Settings:
     s = Settings(home=Path(os.environ.get("SOLARMON_HOME", DEFAULT_HOME)).expanduser())
     if s.config_file.exists():
-        data = tomllib.loads(s.config_file.read_text())
-        udp = data.get("udp", {})
-        s.udp_bind = udp.get("bind", s.udp_bind)
-        s.udp_port = int(udp.get("port", s.udp_port))
-        s.stale_after_s = float(data.get("stale_after_s", s.stale_after_s))
+        apply_config(s, tomllib.loads(s.config_file.read_text()))
     if "SOLARMON_UDP_PORT" in os.environ:
         s.udp_port = int(os.environ["SOLARMON_UDP_PORT"])
     return s

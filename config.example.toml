@@ -1,0 +1,32 @@
+# SolarMon configuration.
+# Copy to ~/Library/Application Support/SolarMon/config.toml (or $SOLARMON_HOME/config.toml).
+
+# Seconds without data before a device is marked offline
+stale_after_s = 10
+
+[udp]
+bind = "0.0.0.0"
+port = 57027          # must match the MATE3s "Data Stream" port
+
+[system]
+grid = false          # off-grid: the only AC source is a generator on the GEN input
+
+# Display names by HUB port
+[devices]
+2 = "Shop Panels"
+3 = "Post Panels"
+
+# FLEXnet DC shunts: a label, or "unused" to hide it
+[shunts]
+A = "Battery"
+B = "unused"
+C = "unused"
+
+[battery]
+shunt = "A"           # the shunt that measures net battery current
+capacity_ah = 440
+chemistry = "LiFePO4"
+temperature_sensor = false  # no real RTS fitted; ignore the FNDC temperature
+
+[storage]
+full_detail_days = 30 # 1-second data kept this long; 1-minute rollups kept indefinitely

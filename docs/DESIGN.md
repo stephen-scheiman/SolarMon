@@ -28,14 +28,22 @@ From `solar_log.txt` (121 packets, 2026-08-08/09) and live captures on 2026-11-2
 | HUB port | Device type | Device | Notes |
 |---|---|---|---|
 | 01 | 6 | Radian-class (GS) inverter | Split-phase L1/L2, 120 Vac nominal, 48 V battery |
-| 02 | 3 | FLEXmax charge controller #2 | **Added after August.** Higher-voltage string: ~100 V × 3 A ≈ 300 W at 09:15 |
-| 03 | 3 | FLEXmax charge controller #1 | Reports tenths of amps and daily Ah, so not an MX60. ~67 V × 19 A ≈ 1.3 kW at 09:15 |
-| 04 | 4 | FLEXnet DC battery monitor | Shunt A tracks net battery current (≈ total charge − inverter draw); B/C ≈ 0.2 A |
+| 02 | 3 | FLEXmax charge controller **"Shop Panels"** | **Added after August.** Higher-voltage string: ~100 V × 3 A ≈ 300 W at 09:15 |
+| 03 | 3 | FLEXmax charge controller **"Post Panels"** | Reports tenths of amps and daily Ah, so not an MX60. ~67 V × 19 A ≈ 1.3 kW at 09:15 |
+| 04 | 4 | FLEXnet DC battery monitor | **Shunt A = net battery current.** Shunts B and C are unused (they read ~0.2 A of noise and are hidden) |
+
+**Battery bank:** 440 Ah, 48 V nominal, **LiFePO4** (assumed 16S).
+
+**Off-grid only.** The only AC source is a generator on the Radian's GEN (AC2) input; there is no grid connection. The UI labels the AC source "Generator" and hides grid and sell fields.
+
+**No battery temperature sensor.** The FNDC reports a constant `08` (−2 °C); this is not a real reading, so temperature is hidden and not stored (`[battery] temperature_sensor = false`).
+
+These installation facts live in `config.toml` (§5.4, `config.example.toml` in the repo), not in code: `[devices]` names, `[shunts]` roles, `[battery] capacity_ah`.
 
 Multiple charge controllers are first-class: each is its own device keyed by port, and the UI shows a combined "solar total" as well as per-controller detail.
 
 Observed in the sample:
-- Inverter mode is always `02 Inverter On`, AC mode `00 No AC`, Misc `076` (bit 64 = AC2/GEN input selected). This looks like an **off-grid system with a generator input**, to be confirmed (see §12).
+- Inverter mode is always `02 Inverter On`, AC mode `00 No AC`, Misc `076` (bit 64 = AC2/GEN input selected). Confirmed: the system is **off-grid, generator only**.
 - The FNDC "extra data" field cycles through types 0–13, one per packet, with the +64 sign bit in use. Slow values (daily Ah/kWh, days since full, min SOC) have to be accumulated across packets, not read from one.
 - Packets arrive at about **1 per second**.
 
@@ -126,7 +134,24 @@ Computed in the decoder, stored alongside raw-derived values, and labelled as es
 | Charge power | CC battery V × charger A | |
 | Inverter output power per leg | output V × inverter A | 1 A resolution; no power factor |
 | Load current per leg | inverter A + buy A − charger A | Approximation from app-note semantics |
-| Battery net power | FNDC V × signed shunt A (battery shunt) | Needs shunt assignment (§12) |
+| Battery net power | FNDC V × signed shunt A current | Shunt A is the battery shunt |
+| Battery Ah remaining | SOC × 440 Ah | Uses the FNDC's own SOC |
+| Time to full / empty | Ah to full (or remaining) ÷ shunt A current | Shown only when \|current\| ≥ 0.5 A; ignores absorb taper and load changes |
+
+---
+
+### 3.5 Battery voltage bands (LiFePO4, 16S, 48 V nominal)
+Used for colour on the dashboard and for low/high voltage events. Thresholds are configurable; these defaults assume 3.0–3.55 V per cell.
+
+| Band | Pack voltage | Colour |
+|---|---|---|
+| Critical low | < 48.0 V (3.00 V/cell) | red |
+| Low | 48.0 – 51.2 V | amber |
+| Normal | 51.2 – 55.2 V | green |
+| Charging high | 55.2 – 56.8 V (absorb) | blue |
+| Over-voltage | > 56.8 V (3.55 V/cell) | red |
+
+LiFePO4 voltage is flat across most of its charge range, so **SOC from the FNDC is the primary charge indicator** and voltage is secondary.
 
 ---
 
@@ -283,7 +308,7 @@ Code-to-label tables (`ref_inverter_modes`, `ref_cc_charger_modes`, ...) are als
 ### 5.3 Volume and retention
 - About 3 device rows per second, roughly 260k rows/day, about 30–40 MB/day including indexes.
 - Reading tables are **range-partitioned by month** on `ts`, with BRIN indexes on `ts`.
-- Retention (configurable): **full 1-second data for 90 days**, 1-minute rollups and daily summaries kept indefinitely, raw packets 30 days. Dropping an old month is just dropping its partition.
+- Retention (configurable, **decided 2026-11-27**): **full 1-second data for 30 days**, 1-minute rollups and daily summaries kept indefinitely, raw packets 30 days. Dropping an old month is just dropping its partition.
 
 ### 5.4 The app's own Postgres instance
 - A **dedicated cluster** created with `initdb` from Homebrew `postgresql@18`, separate from the existing `brew services` server on 5432.
@@ -299,7 +324,7 @@ Code-to-label tables (`ref_inverter_modes`, `ref_cc_charger_modes`, ...) are als
 ## 6. User interface
 
 ### 6.1 Approach
-**Decided (2026-11-27): browser-based dashboard**, served by the app at `http://localhost:8080` (and optionally the LAN, so phones and tablets can view it).
+**Decided (2026-11-27): browser-based dashboard**, served by the app at `http://localhost:8080`, on this Mac only for now. Access from phones and tablets on the home network is deferred to a later iteration.
 
 Why the browser rather than a native Python GUI: animated SVG power-flow diagrams, smooth charts and responsive layouts are much easier to make polished in the browser. It also needs no packaging, works from any device in the house, and the Python side stays pure backend. The frontend is a small static app (HTML, CSS, a little JavaScript) with no build step to start with. Charts use a single library (uPlot or ECharts).
 
@@ -308,7 +333,7 @@ Why the browser rather than a native Python GUI: animated SVG power-flow diagram
 **1. Live: system power flow (home screen)**
 
 ```
-     ☀ PV ARRAY                                          ⚡ GENERATOR / GRID
+     ☀ PV ARRAY                                          ⚡ GENERATOR      
      63 V · 9 A · 567 W                                   No AC · AC2 selected
           │                                                       │
           ▼  (animated flow, speed ∝ watts)                       ▼
@@ -317,7 +342,7 @@ Why the browser rather than a native Python GUI: animated SVG power-flow diagram
   │ Bulk · 10.8 A    │        │  65 % (ring) │        │ Inverter On          │         L1 2 A · 242 W
   │ Today 0.3 kWh    │        │  52.7 V      │        │ L1 121 V · L2 121 V  │         L2 3 A · 363 W
   │ 6 Ah             │        │  −2.6 A      │        │ AUX off              │
-  └──────────────────┘        │  temp −2 °C  │        └──────────────────────┘
+  └──────────────────┘        │  +13.1 A     │        └──────────────────────┘
                               └──────────────┘
   ─────────────────────────────────────────────────────────────────────────────────────
   Status: ● all devices reporting · last packet 0.8 s ago · no errors · no warnings
@@ -346,7 +371,7 @@ Why the browser rather than a native Python GUI: animated SVG power-flow diagram
 
 ### 6.3 Visual design
 - Dark theme by default (it's often viewed glanceably, sometimes at night), with a light theme.
-- One accent color per energy domain: solar (amber), battery (green), AC/inverter (blue), generator/grid (violet).
+- One accent color per energy domain: solar (amber), battery (green), AC/inverter (blue), generator (violet).
 - Large, readable numerals (tabular figures), units in a lighter weight, and no more than 3–4 numbers per card. The details go into a hover or tap panel.
 
 ---
@@ -439,18 +464,18 @@ Logging uses Python `logging` to rotating files in `~/Library/Logs/SolarMon/`. T
 | M3 | **Live dashboard** | Power-flow screen updates every second from the WebSocket, with stale detection |
 | M4 | **History, energy, events** | Charts, mode timeline, daily energy, event log; rollups and retention running |
 | M5 | **Run as a service** | launchd agents, nightly backups, System screen; survives reboot |
-| Later | Alerts (low SOC, errors, generator start) as macOS notifications or push; LAN access hardening; CSV export |
+| Later | Mobile access (phones/tablets on the home network, with access hardening); alerts (low SOC, errors, generator start) as macOS notifications or push; CSV export |
 
 ---
 
 ## 12. Open questions for you
 
 1. ~~**UI form factor**~~ — decided: browser dashboard (§6.1).
-2. **FLEXnet DC shunts:** what is wired to shunts A, B and C (battery/inverter, charge controller, other DC loads)? This decides how battery power and load flows are drawn.
-3. **AC source:** is the system off-grid with a generator on the GEN input (the sample shows AC2 selected and "No AC"), or is there also a grid connection?
-4. **Battery temperature:** the FNDC reports `08` throughout the sample, which decodes to −2 °C. Is a remote temperature sensor installed, and does that sound right?
-5. **Battery bank:** nominal capacity (Ah) and chemistry, so the UI can show time-to-empty/full and sensible voltage color bands.
-6. **Retention:** is 90 days of 1-second detail plus indefinite 1-minute history right, or should everything be kept at full resolution?
-7. **Access:** this Mac only, or also phones and tablets on the home network?
+2. ~~**FLEXnet DC shunts**~~: decided. A = battery current; B and C unused.
+3. ~~**AC source**~~: decided. Off-grid, generator only.
+4. ~~**Battery temperature**~~: decided. No real sensor; temperature is hidden.
+5. ~~**Battery bank**~~: decided. 440 Ah LiFePO4.
+6. ~~**Retention**~~: decided. 30 days of 1-second detail, then 1-minute history indefinitely.
+7. ~~**Access**~~: decided. This Mac only for now; mobile access in a later iteration.
 8. **Other docs:** you mentioned adding further decoding docs. Are there any beyond the MATE3 data-logging app note? (The `obpre`/`Open` messages turned out to be MATE3s debug text; see §3.2.)
-9. **Charge controller names:** what should ports 02 and 03 be called in the UI (e.g. by array or roof face)?
+9. ~~**Charge controller names**~~: decided. Port 02 "Shop Panels", port 03 "Post Panels".

@@ -48,19 +48,27 @@ class AccumulatedValue:
     updated_at: datetime
 
 
-def device_label(r: Reading) -> str:
-    kinds = {
-        "inverter": "Inverter",
-        "charge_controller": "Charge controller",
-        "battery_monitor": "Battery monitor",
-    }
-    return f"{kinds.get(r.kind, r.model)} (port {r.port:02d})"
+KIND_NAMES = {
+    "inverter": "Inverter",
+    "charge_controller": "Charge controller",
+    "battery_monitor": "Battery monitor",
+}
+
+
+def device_label(r: Reading, names: dict[int, str] | None = None) -> str:
+    """'Shop Panels (charge controller, port 02)' or 'Charge controller (port 02)'."""
+    kind = KIND_NAMES.get(r.kind, r.model)
+    name = (names or {}).get(r.port)
+    if name:
+        return f"{name} ({kind.lower()}, port {r.port:02d})"
+    return f"{kind} (port {r.port:02d})"
 
 
 @dataclass
 class Hub:
     stale_after: timedelta = timedelta(seconds=10)
     max_events: int = 500
+    names: dict[int, str] = field(default_factory=dict)  # HUB port -> display name
 
     devices: dict[int, DeviceState] = field(default_factory=dict)
     fndc_values: dict[int, dict[str, AccumulatedValue]] = field(default_factory=dict)
@@ -104,12 +112,12 @@ class Hub:
         state = self.devices.get(r.port)
         prev = None
         if state is None or state.device_type != r.device_type:
-            ev.append(Event(now, r.port, "device_detected", f"{device_label(r)} detected: {r.model}", "info"))
+            ev.append(Event(now, r.port, "device_detected", f"{self._label(r)} detected: {r.model}", "info"))
             self.devices[r.port] = DeviceState(r.port, r.device_type, r.model, r, now, now)
         else:
             prev = state.latest
             if not state.online:
-                ev.append(Event(now, r.port, "device_online", f"{device_label(r)} reporting again", "info"))
+                ev.append(Event(now, r.port, "device_online", f"{self._label(r)} reporting again", "info"))
             state.latest, state.last_seen, state.online = r, now, True
 
         if isinstance(r, InverterReading):
@@ -125,24 +133,22 @@ class Hub:
         return ev
 
     # ------------------------------------------------------------ event rules
-    @staticmethod
-    def _changed(prev, r, attr, kind, what, severity="info") -> list[Event]:
+    def _changed(self, prev, r, attr, kind, what, severity="info") -> list[Event]:
         old = getattr(prev, attr) if prev is not None else None
         new = getattr(r, attr)
         if prev is None or old == new:
             return []
-        return [Event(r.received_at, r.port, kind, f"{device_label(r)}: {what} {old} → {new}", severity)]
+        return [Event(r.received_at, r.port, kind, f"{self._label(r)}: {what} {old} → {new}", severity)]
 
-    @staticmethod
-    def _bits(prev, r, attr, what, set_severity) -> list[Event]:
+    def _bits(self, prev, r, attr, what, set_severity) -> list[Event]:
         old = set(getattr(prev, attr)) if prev is not None else set()
         new_list = getattr(r, attr)
         ev = []
         for x in new_list:
             if x not in old:
-                ev.append(Event(r.received_at, r.port, f"{what}_set", f"{device_label(r)}: {what} — {x}", set_severity))
+                ev.append(Event(r.received_at, r.port, f"{what}_set", f"{self._label(r)}: {what} — {x}", set_severity))
         for x in sorted(old - set(new_list)):
-            ev.append(Event(r.received_at, r.port, f"{what}_cleared", f"{device_label(r)}: {what} cleared — {x}", "info"))
+            ev.append(Event(r.received_at, r.port, f"{what}_cleared", f"{self._label(r)}: {what} cleared — {x}", "info"))
         return ev
 
     def _inverter_events(self, prev, r: InverterReading) -> list[Event]:
@@ -176,9 +182,12 @@ class Hub:
             if s.online and now - s.last_seen > self.stale_after:
                 s.online = False
                 secs = int((now - s.last_seen).total_seconds())
-                ev.append(Event(now, s.port, "device_offline", f"{device_label(s.latest)}: no data for {secs} s", "warning"))
+                ev.append(Event(now, s.port, "device_offline", f"{self._label(s.latest)}: no data for {secs} s", "warning"))
         self.events.extend(ev)
         return ev
+
+    def _label(self, r: Reading) -> str:
+        return device_label(r, self.names)
 
     # --------------------------------------------------------------- queries
     def packet_rate(self) -> float:
