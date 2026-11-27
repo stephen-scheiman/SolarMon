@@ -312,7 +312,7 @@ Code-to-label tables (`ref_inverter_modes`, `ref_cc_charger_modes`, ...) are als
 
 ### 5.4 The app's own Postgres instance
 - A **dedicated cluster** created with `initdb` from Homebrew `postgresql@18`, separate from the existing `brew services` server on 5432.
-- **Data directory:** `~/Library/Application Support/SolarMon/pgdata`. It must **not** be inside iCloud Drive (where this repo lives): iCloud syncing a live Postgres data directory will corrupt it.
+- **Data directory:** `~/Library/Application Support/SolarMon/pgdata`. It must **not** be inside iCloud Drive: iCloud syncing a live Postgres data directory will corrupt it. (The repo itself lives at `~/Code/solarmon`, also outside iCloud.)
 - **Port 5433**, listening on `localhost` only, Unix-socket peer/trust authentication for the local user.
 - Managed by the CLI: `solarmon db init | start | stop | status | migrate | backup`.
 - Started at login by its own launchd agent (`com.solarmon.postgres`).
@@ -419,7 +419,7 @@ The existing `main.py` / `datapipe.py` / `sql_stuff` prototypes are superseded. 
 | Concern | Choice | Reason |
 |---|---|---|
 | Python | 3.13 (3.14 if all dependencies support it) | Current; asyncio-native |
-| Env and packaging | `uv` with `pyproject.toml`, venv kept **outside iCloud** (`UV_PROJECT_ENVIRONMENT`) | Fast and reproducible; iCloud and virtualenvs don't mix |
+| Env and packaging | `pyproject.toml` + a plain venv at `~/.venvs/solarmon` (editable install) | No extra tooling; venv kept outside the repo |
 | Web/API | FastAPI + Uvicorn | Async, WebSocket support, minimal |
 | DB driver | psycopg 3 (async, `COPY` support) | Maintained, fast bulk insert |
 | Database | PostgreSQL 18 (Homebrew, already installed) | Dedicated cluster per §5.4 |

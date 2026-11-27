@@ -6,10 +6,10 @@ Monitors an OutBack solar system through the MATE3s UDP data stream. See [docs/D
 
 ## Setup
 
-Keep the virtualenv outside iCloud Drive:
+Keep the virtualenv outside the repo:
 
 ```bash
-python3 -m venv ~/.venvs/solarmon && ~/.venvs/solarmon/bin/pip install -e ".[dev]"
+cd ~/Code/solarmon && python3 -m venv ~/.venvs/solarmon && ~/.venvs/solarmon/bin/pip install -e ".[dev]"
 ```
 
 ## Use
