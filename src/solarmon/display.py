@@ -68,7 +68,7 @@ def _signed(a: float) -> str:
     return f"{a:+.1f} A"
 
 
-def render_panel(hub: Hub, now: datetime, st: Style, settings: Settings | None = None) -> str:
+def render_panel(hub: Hub, now: datetime, st: Style, settings: Settings | None = None, db_line: str | None = None) -> str:
     settings = settings or Settings()
     L: list[str] = []
     age = (now - hub.last_packet_at).total_seconds() if hub.last_packet_at else None
@@ -87,6 +87,8 @@ def render_panel(hub: Hub, now: datetime, st: Style, settings: Settings | None =
             f"{hub.error_count} decode errors · {_local(now)}"
         )
     )
+    if db_line:
+        L.append(st.red(db_line) if "unavailable" in db_line else st.dim(db_line))
     L.append("")
 
     for inv in hub.readings_of(InverterReading):
@@ -255,7 +257,7 @@ class Renderer:
                 self.stream.write(f"    ▸ {_event_text(self.style, e)}\n")
             self.stream.flush()
 
-    def refresh(self, hub: Hub, now: datetime) -> None:
+    def refresh(self, hub: Hub, now: datetime, db_line: str | None = None) -> None:
         if self.fmt == "panel":
-            self.stream.write("\x1b[H\x1b[2J" + render_panel(hub, now, self.style, self.settings) + "\n")
+            self.stream.write("\x1b[H\x1b[2J" + render_panel(hub, now, self.style, self.settings, db_line) + "\n")
             self.stream.flush()

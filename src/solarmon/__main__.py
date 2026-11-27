@@ -1,6 +1,7 @@
 """solarmon command line.
 
   solarmon run [--no-db] [--format panel|lines|json] [--no-record]
+  solarmon db init|start|stop|status|migrate|psql|backup
   solarmon replay FILE [--speed N] [--udp HOST:PORT]
   solarmon decode FILE
   solarmon import-log LEGACY_LOG.txt OUT.jsonl
@@ -13,6 +14,7 @@ import argparse
 import asyncio
 import errno
 import json
+import os
 import socket
 import sys
 from datetime import datetime, timedelta, timezone
@@ -23,27 +25,37 @@ from .capture import RawDatagram, RawRecorder, read_any, start_receiver
 from .config import Settings, load_settings
 from .decoder import decode_packet
 from .display import Renderer
+from .db.instance import PgInstance
 from .hub import Hub
 
 
 class Pipeline:
-    def __init__(self, hub: Hub, renderer: Renderer, recorder: RawRecorder | None):
-        self.hub, self.renderer, self.recorder = hub, renderer, recorder
+    def __init__(self, hub: Hub, renderer: Renderer, recorder: RawRecorder | None, writer=None):
+        self.hub, self.renderer, self.recorder, self.writer = hub, renderer, recorder, writer
 
     def handle(self, raw: RawDatagram) -> None:
         if self.recorder:
             self.recorder.write(raw)
         packet = decode_packet(raw.payload, raw.received_at, raw.source_ip)
         events = self.hub.ingest(packet)
+        if self.writer:
+            self.writer.submit(raw, packet)
+            self.writer.submit_events(events)
         self.renderer.on_packet(packet, events)
-        self.renderer.refresh(self.hub, datetime.now(timezone.utc))
+        self._refresh(datetime.now(timezone.utc))
+
+    def _refresh(self, now: datetime) -> None:
+        self.renderer.refresh(self.hub, now, self.writer.describe(now) if self.writer else None)
 
     async def ticker(self) -> None:
         while True:
             await asyncio.sleep(1)
             now = datetime.now(timezone.utc)
-            self.renderer.on_events(self.hub.check_stale(now))
-            self.renderer.refresh(self.hub, now)
+            events = self.hub.check_stale(now)
+            if self.writer:
+                self.writer.submit_events(events)
+            self.renderer.on_events(events)
+            self._refresh(now)
 
 
 def _make_pipeline(s: Settings, fmt: str, record: bool) -> Pipeline:
@@ -62,27 +74,161 @@ async def _run(s: Settings, args) -> int:
             return 1
         raise
     pipe = _make_pipeline(s, args.format, record=not args.no_record)
+    writer_task = None
+    if not args.no_db:
+        from .db.writer import DbWriter
+
+        inst = PgInstance.from_settings(s)
+        pipe.writer = DbWriter(inst.conninfo(), s)
+        pipe.hub.known_devices = _known_devices(inst)
+        writer_task = asyncio.create_task(pipe.writer.run())
     if pipe.renderer.fmt != "panel":
         where = f", recording to {s.raw_dir}" if pipe.recorder else ""
-        print(f"Listening on UDP {s.udp_bind}:{args.port or s.udp_port}{where}", file=sys.stderr)
+        db = f", writing to database {s.db_name}" if pipe.writer else ""
+        print(f"Listening on UDP {s.udp_bind}:{args.port or s.udp_port}{where}{db}", file=sys.stderr)
     tick = asyncio.create_task(pipe.ticker())
+    # SIGTERM (launchd, `kill`, `timeout`) should shut down as cleanly as Ctrl-C, so the
+    # last batch is written rather than lost.
+    import signal
+
+    main_task = asyncio.current_task()
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, main_task.cancel)
     try:
         while True:
             pipe.handle(await queue.get())
+    except asyncio.CancelledError:
+        pass
     finally:
         tick.cancel()
         transport.close()
+        if writer_task:
+            writer_task.cancel()
+            await pipe.writer.close()  # final flush (spools if the database is down)
         if pipe.recorder:
             pipe.recorder.close()
 
 
+def _known_devices(inst) -> dict[int, int]:
+    import psycopg
+
+    try:
+        with psycopg.connect(**inst.conninfo(), connect_timeout=5) as conn:
+            return dict(conn.execute("SELECT port, device_type FROM devices").fetchall())
+    except psycopg.Error:
+        return {}
+
+
+def _prepare_database(s: Settings) -> str | None:
+    """Start the cluster and apply migrations. Returns an error message, or None."""
+    try:
+        inst = PgInstance.from_settings(s)
+        if not inst.initialized:
+            return f"no database yet. Create it with `solarmon db init`, or run with --no-db."
+        if inst.start():
+            print(f"Started database server ({inst.data_dir})", file=sys.stderr)
+        import psycopg
+
+        from .db.migrate import migrate, sync_device_names
+
+        with psycopg.connect(**inst.conninfo(), connect_timeout=10) as conn:
+            for m in migrate(conn):
+                print(f"Applied migration {m.version:03d} {m.name}", file=sys.stderr)
+            sync_device_names(conn, s.device_names)
+    except Exception as e:  # report, but keep collecting: the writer spools until the DB is back
+        return f"database not ready: {e}"
+    return None
+
+
 def cmd_run(s: Settings, args) -> int:
     if not args.no_db:
-        print("Note: database storage arrives in milestone 2; running without it.", file=sys.stderr)
+        problem = _prepare_database(s)
+        if problem and "solarmon db init" in problem:
+            print(problem, file=sys.stderr)
+            return 1
+        if problem:
+            print(f"Warning: {problem}\nData will be spooled to {s.spool_file} until it is available.", file=sys.stderr)
     try:
         return asyncio.run(_run(s, args))
     except KeyboardInterrupt:
         return 0
+
+
+# ----------------------------------------------------------------------- db
+def cmd_db(s: Settings, args) -> int:
+    import psycopg
+
+    from .db.instance import InstanceError
+    from .db.migrate import current_version, migrate, sync_device_names
+
+    try:
+        inst = PgInstance.from_settings(s)
+        action = args.action
+        if action == "init":
+            print(f"Creating database cluster in {inst.data_dir} …")
+            inst.init()
+            with psycopg.connect(**inst.conninfo()) as conn:
+                applied = migrate(conn)
+                sync_device_names(conn, s.device_names)
+            print(f"Ready: database '{inst.dbname}', schema version {applied[-1].version if applied else '?'}")
+            print(f"Connect with: solarmon db psql")
+        elif action == "start":
+            print("started" if inst.start() else "already running")
+        elif action == "stop":
+            print("stopped" if inst.stop() else "not running")
+        elif action == "migrate":
+            inst.start()
+            with psycopg.connect(**inst.conninfo()) as conn:
+                applied = migrate(conn)
+                sync_device_names(conn, s.device_names)
+            print("\n".join(f"applied {m.version:03d} {m.name}" for m in applied) or "schema up to date")
+        elif action == "psql":
+            inst.start()
+            args_ = inst.psql_args()
+            os.execv(args_[0], args_)
+        elif action == "backup":
+            inst.start()
+            out = inst.backup(Path(args.out) if args.out else s.backup_dir)
+            print(f"backup written to {out} ({out.stat().st_size / 1e6:.1f} MB)")
+        elif action == "status":
+            return _db_status(inst)
+    except InstanceError as e:
+        print(e, file=sys.stderr)
+        return 1
+    return 0
+
+
+def _db_status(inst) -> int:
+    import psycopg
+
+    from .db.migrate import current_version
+
+    print(f"server:      {inst.server_version()} ({inst.bin_dir})")
+    print(f"data dir:    {inst.data_dir}{'' if inst.initialized else ' (not created; run `solarmon db init`)'}")
+    print(f"socket:      {inst.socket_dir} (port {inst.port}, no TCP)")
+    print(f"log:         {inst.log_file}")
+    running = inst.is_running()
+    print(f"running:     {'yes' if running else 'no'}")
+    if not running:
+        return 0 if not inst.initialized else 3
+    with psycopg.connect(**inst.conninfo()) as conn:
+        print(f"schema:      version {current_version(conn)}")
+        size = conn.execute("SELECT pg_size_pretty(pg_database_size(current_database()))").fetchone()[0]
+        print(f"size:        {size}")
+        for table, col in (
+            ("raw_packets", "received_at"),
+            ("inverter_readings", "ts"),
+            ("charge_controller_readings", "ts"),
+            ("battery_monitor_readings", "ts"),
+            ("events", "ts"),
+        ):
+            n, first, last = conn.execute(f"SELECT count(*), min({col}), max({col}) FROM {table}").fetchone()
+            span = f"  {first:%Y-%m-%d %H:%M} → {last:%Y-%m-%d %H:%M:%S}" if n else ""
+            print(f"  {table:<28} {n:>10,} rows{span}")
+        parts = conn.execute(
+            "SELECT count(*) FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent WHERE p.relname = 'raw_packets'"
+        ).fetchone()[0]
+        print(f"partitions:  {parts} days")
+    return 0
 
 
 # ------------------------------------------------------------------- replay
@@ -164,6 +310,7 @@ def cmd_info(s: Settings, args) -> int:
     )
     print(f"system:      {'grid-connected' if s.has_grid else 'off-grid (generator only)'}")
     print(f"retention:   {s.full_detail_days} days of full detail")
+    print(f"database:    {s.db_name} in {s.pg_data_dir} (socket {s.pg_socket_dir}, port {s.db_port})")
     return 0
 
 
@@ -175,7 +322,7 @@ def main(argv: list[str] | None = None) -> int:
     fmt = dict(choices=["panel", "lines", "json"], default="panel", help="terminal output format")
 
     r = sub.add_parser("run", help="listen to the live MATE3s stream")
-    r.add_argument("--no-db", action="store_true", help="don't write to the database (only mode before M2)")
+    r.add_argument("--no-db", action="store_true", help="don't write to the database")
     r.add_argument("--no-record", action="store_true", help="don't save raw datagrams")
     r.add_argument("--port", type=int, help="UDP port (default from config, 57027)")
     r.add_argument("--format", **fmt)
@@ -197,6 +344,16 @@ def main(argv: list[str] | None = None) -> int:
     il.add_argument("file")
     il.add_argument("out")
     il.set_defaults(fn=cmd_import_log)
+
+    db = sub.add_parser("db", help="manage SolarMon's own PostgreSQL database")
+    db.add_argument(
+        "action",
+        choices=["init", "start", "stop", "status", "migrate", "psql", "backup"],
+        help="init: create it · start/stop · status · migrate: apply schema updates · "
+        "psql: open a SQL prompt · backup: pg_dump to the backups folder",
+    )
+    db.add_argument("--out", help="backup: folder to write to (default: <home>/backups)")
+    db.set_defaults(fn=cmd_db)
 
     sub.add_parser("info", help="show paths and settings").set_defaults(fn=cmd_info)
 

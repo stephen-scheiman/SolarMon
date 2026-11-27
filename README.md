@@ -2,7 +2,7 @@
 
 Monitors an OutBack solar system through the MATE3s UDP data stream. See [docs/DESIGN.md](docs/DESIGN.md).
 
-**Status:** milestone 1 (decoder and capture). Database storage is M2; the browser dashboard is M3.
+**Status:** milestones 1–2 done (decoder, capture, own PostgreSQL database). The browser dashboard is M3.
 
 ## Setup
 
@@ -14,22 +14,40 @@ cd ~/Code/solarmon && python3 -m venv ~/.venvs/solarmon && ~/.venvs/solarmon/bin
 
 ## Use
 
+First time only, create SolarMon's own database (a separate PostgreSQL cluster in
+`~/Library/Application Support/SolarMon/pgdata`; needs `brew install postgresql@18`):
+
 ```bash
-solarmon run --no-db                 # live panel; raw datagrams saved to ~/Library/Application Support/SolarMon/raw/
-solarmon run --no-db --format lines  # one line per packet, plus events
-solarmon run --no-db --format json   # full decoded packets as JSON lines
+solarmon db init
+```
+
+Then:
+
+```bash
+solarmon run                         # live panel; readings written to the database every 5 s
+solarmon run --format lines          # one line per packet, plus events
+solarmon run --format json           # full decoded packets as JSON lines
+solarmon run --no-db                 # don't use the database
+solarmon db status                   # is it running, row counts, size
+solarmon db psql                     # SQL prompt; try: SELECT * FROM v_latest_charge_controllers;
+solarmon db backup                   # pg_dump to ~/Library/Application Support/SolarMon/backups
+solarmon db start | stop | migrate
 solarmon replay FILE [--speed 10]    # replay a .jsonl capture (or a prototype-format log); --speed 0 = instant
 solarmon replay FILE --udp 127.0.0.1:57028   # send a capture over UDP to `solarmon run --port 57028`
 solarmon decode FILE --strict        # decode a capture to JSON lines; exit 1 on any decode error
 solarmon info                        # show paths and settings
 ```
 
+Raw datagrams are also saved to `~/Library/Application Support/SolarMon/raw/`. If the database is unreachable, readings are spooled to `spool/pending.jsonl` there and written once it's back.
+
 The MATE3s must be set to send its data stream to this Mac on UDP port 57027. Only one program can listen on that port at a time.
 
-Settings: `~/Library/Application Support/SolarMon/config.toml` (`[udp] bind`, `[udp] port`, `stale_after_s`), or the environment variables `SOLARMON_HOME` and `SOLARMON_UDP_PORT`.
+Settings: `~/Library/Application Support/SolarMon/config.toml`. See [config.example.toml](config.example.toml) for every option. The environment variables `SOLARMON_HOME` and `SOLARMON_UDP_PORT` override it.
 
 ## Tests
 
 ```bash
 ~/.venvs/solarmon/bin/pytest
 ```
+
+The database tests (`tests/test_db.py`) create a throwaway PostgreSQL cluster in a temp folder and remove it afterwards; they're skipped if PostgreSQL isn't installed.

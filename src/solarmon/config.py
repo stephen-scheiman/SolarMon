@@ -17,7 +17,7 @@ UNUSED = {"", "unused", "none", "off"}
 
 @dataclass
 class Settings:
-    home: Path = DEFAULT_HOME  # must NOT be inside iCloud Drive (holds the DB from M2)
+    home: Path = DEFAULT_HOME  # must NOT be inside iCloud Drive (holds the database)
     udp_bind: str = "0.0.0.0"
     udp_port: int = 57027
     stale_after_s: float = 10.0
@@ -31,12 +31,36 @@ class Settings:
     battery_chemistry: str | None = None
     has_temperature_sensor: bool = True  # False: ignore the FNDC's battery temperature
     has_grid: bool = True  # False: off-grid; the only AC source is a generator
-    # Storage (used from M2)
+    # Storage
     full_detail_days: int = 30
+    db_port: int = 5433  # names the Unix socket; TCP is off
+    db_name: str = "solarmon"
+    pg_bin_dir: Path | None = None  # None = find PostgreSQL on PATH / Homebrew
+    db_flush_interval_s: float = 5.0
 
     @property
     def raw_dir(self) -> Path:
         return self.home / "raw"
+
+    @property
+    def pg_data_dir(self) -> Path:
+        return self.home / "pgdata"
+
+    @property
+    def pg_socket_dir(self) -> Path:
+        return self.home / "run"
+
+    @property
+    def log_dir(self) -> Path:
+        return self.home / "logs"
+
+    @property
+    def spool_file(self) -> Path:
+        return self.home / "spool" / "pending.jsonl"
+
+    @property
+    def backup_dir(self) -> Path:
+        return self.home / "backups"
 
     @property
     def config_file(self) -> Path:
@@ -71,6 +95,13 @@ def apply_config(s: Settings, data: dict) -> Settings:
     s.has_grid = bool(data.get("system", {}).get("grid", s.has_grid))
 
     s.full_detail_days = int(data.get("storage", {}).get("full_detail_days", s.full_detail_days))
+
+    db = data.get("database", {})
+    s.db_port = int(db.get("port", s.db_port))
+    s.db_name = str(db.get("name", s.db_name))
+    if "bin_dir" in db:
+        s.pg_bin_dir = Path(db["bin_dir"]).expanduser()
+    s.db_flush_interval_s = float(db.get("flush_interval_s", s.db_flush_interval_s))
     return s
 
 

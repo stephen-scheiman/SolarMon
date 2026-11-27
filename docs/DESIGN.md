@@ -183,7 +183,7 @@ LiFePO4 voltage is flat across most of its charge range, so **SOC from the FNDC 
 | **Receiver** | `asyncio` UDP endpoint. Stamps each datagram with receive time (UTC), keeps it as raw text, and hands it on. Does no parsing, so it can't crash on bad data. |
 | **Decoder** | Pure functions: `decode_packet(text, ts) -> Packet`. Splits groups, dispatches on device type, applies tables/scales, returns typed records (`InverterReading`, `ChargeControllerReading`, `BatteryMonitorReading`). Unknown types or bad field counts produce a `DecodeError` record rather than an exception. No I/O. |
 | **Hub** | Holds the latest reading per device and the accumulated FNDC extra-data values; fans readings out to subscribers. Also detects **events**: mode changes, errors/warnings set or cleared, AUX on/off, device appearing or going silent. |
-| **DB Writer** | Buffers readings and writes in batches (every 5 s or 500 rows) using `COPY`. If Postgres is unavailable it spools to a local file and replays it when the database is back, so data isn't lost. |
+| **DB Writer** | Buffers datagrams and events and writes them every 5 s (or 500 datagrams), one transaction per batch, with `INSERT … ON CONFLICT DO NOTHING` so a replayed batch can't duplicate rows. If Postgres can't be reached, the batch is appended to `spool/pending.jsonl` (raw datagrams + events); when the database is back the spool is re-decoded and written first. A batch the database *rejects* goes to `spool/rejected.jsonl` instead of blocking the spool. SIGTERM and Ctrl-C both flush the last batch. |
 | **Live API** | FastAPI app. `/ws/live` pushes the latest state about once a second; REST endpoints serve history, rollups, events and system info to the UI. Serves the static frontend. |
 | **Rollup job** | Every minute, aggregates to 1-minute rows; nightly, writes the daily summary row. Runs as an asyncio task in the same process. |
 | **Replay tool** | `solarmon replay <file> [--speed 10x]` sends recorded raw packets to the UDP port, or straight into the decoder. It can also read the early prototype's log format. |
@@ -203,121 +203,40 @@ At about 1 packet per second the load is trivial. One process with asyncio tasks
 - **`timestamptz`** for all times; a `local_time` view column in the configured time zone.
 - **Views for everyday questions** (`v_latest`, `v_today`, `v_daily_summary`) so ad-hoc SQL stays short.
 
-### 5.2 Schema (initial)
+### 5.2 Schema (as built in M2)
+The full definition is [`src/solarmon/db/migrations/001_init.sql`](../src/solarmon/db/migrations/001_init.sql); every table and its odd columns carry SQL comments.
 
-```sql
--- Every datagram exactly as received, for audit and re-decoding
-raw_packets (
-  id            bigserial PRIMARY KEY,
-  received_at   timestamptz NOT NULL,
-  source_ip     inet,
-  payload       text NOT NULL,
-  status        text NOT NULL  -- 'decoded' | 'ignored' | 'error'
-  error         text
-)
+| Table | Contents | Key |
+|---|---|---|
+| `raw_packets` | every datagram as received: time, source IP, kind (`data`/`mate_log`/`unknown`), status, payload, decode errors | `received_at` (µs); partitioned by day |
+| `inverter_readings` | Radian/FX: mode, AC state, battery V, per-leg `l1_*`/`l2_*` volts, amps and derived watts, errors/warnings as label arrays, AUX/relay | `(port, ts)`; partitioned by day |
+| `charge_controller_readings` | PV V/A/W, charge A/W, battery V, charger mode, AUX, faults, daily kWh/Ah | `(port, ts)`; partitioned by day |
+| `battery_monitor_readings` | SOC, battery V, **`battery_current_a`/`battery_power_w` from the configured battery shunt**, raw shunt A/B/C, flags, the packet's "extra" value; `battery_temp_c` is NULL when there's no real sensor | `(port, ts)`; partitioned by day |
+| `battery_monitor_daily` | FNDC slow values (today's net in/out, min SOC, days since full, accumulated Ah/kWh), latest per local day | `(day, port, metric)` |
+| `events` | mode changes, errors/warnings set and cleared, devices offline/online, with human-readable descriptions | `id`; unique on `(ts, port, kind, description)` |
+| `devices` | port, model, **name from config.toml**, first/last seen | `port` |
+| `code_labels` | every OutBack code→label table, refreshed on each migrate, so the database is self-describing | `(category, code)` |
+| `schema_migrations` | applied migration versions | `version` |
 
-devices (
-  port          smallint PRIMARY KEY,
-  device_type   smallint NOT NULL,
-  model         text NOT NULL,        -- 'Radian inverter', 'FLEXmax charge controller', ...
-  name          text,                 -- user label, e.g. 'Main inverter'
-  first_seen    timestamptz,
-  last_seen     timestamptz
-)
+Views: `v_devices`, `v_latest_inverter`, `v_latest_charge_controllers`, `v_latest_battery`, `v_battery_today`, `v_solar_daily`, `v_recent_events`. For example, `SELECT * FROM v_latest_charge_controllers;` shows each controller's current reading under its name.
 
-inverter_readings (
-  ts                      timestamptz NOT NULL,
-  port                    smallint NOT NULL REFERENCES devices,
-  l1_inverter_current_a   smallint,  l1_charger_current_a smallint,
-  l1_buy_current_a        smallint,  l1_sell_current_a    smallint,
-  l1_grid_input_v         smallint,  l1_gen_input_v       smallint,
-  l1_output_v             smallint,
-  l2_...                                                  -- same set for L2
-  operating_mode          text,      operating_mode_code  smallint,
-  ac_mode                 text,      ac_mode_code         smallint,
-  active_ac_input         text,      -- 'Grid (AC1)' | 'Generator (AC2)'
-  battery_voltage_v       numeric(4,1),
-  errors                  text[],    error_code           smallint,
-  warnings                text[],    warning_code         smallint,
-  aux_output_on           boolean,   relay_output_on      boolean,
-  nominal_vac             smallint,  -- 120 | 230
-  misc_code               smallint,
-  -- derived
-  l1_output_power_w       integer,   l2_output_power_w    integer,
-  PRIMARY KEY (port, ts)
-)
-
-charge_controller_readings (
-  ts, port,
-  pv_voltage_v            smallint,
-  pv_current_a            smallint,
-  pv_power_w              integer,        -- derived
-  charge_current_a        numeric(4,1),   -- whole + tenths
-  charge_power_w          integer,        -- derived
-  battery_voltage_v       numeric(4,1),
-  charger_mode            text,  charger_mode_code smallint,
-  aux_mode                text,  aux_active boolean, aux_mode_code smallint,
-  errors                  text[], error_code smallint,
-  daily_energy_kwh        numeric(4,1),
-  daily_amp_hours         smallint,       -- NULL when device reports 9999
-  PRIMARY KEY (port, ts)
-)
-
-battery_monitor_readings (
-  ts, port,
-  battery_voltage_v       numeric(4,1),
-  state_of_charge_pct     smallint,
-  shunt_a_current_a       numeric(5,1),   -- signed
-  shunt_b_current_a       numeric(5,1),
-  shunt_c_current_a       numeric(5,1),
-  shunt_a_enabled boolean, shunt_b_enabled boolean, shunt_c_enabled boolean,
-  battery_temp_c          smallint,       -- NULL when no RTS (99)
-  charge_params_met       boolean,
-  relay_auto              boolean,
-  relay_closed            boolean,
-  status_code             smallint,
-  PRIMARY KEY (port, ts)
-)
-
--- FNDC slow values, one row per (day, metric), updated when a new value arrives
-battery_monitor_daily (
-  day date, port smallint,
-  metric       text,          -- 'Today''s net input Ah', 'Days since full', ...
-  value        numeric(8,2),
-  unit         text,          -- 'Ah' | 'kWh' | 'days' | '%'
-  updated_at   timestamptz,
-  PRIMARY KEY (day, port, metric)
-)
-
--- State changes, so "when did the generator start?" is a simple query
-events (
-  id bigserial PRIMARY KEY,
-  ts timestamptz NOT NULL,
-  port smallint,
-  kind text,          -- 'mode_change' | 'error_set' | 'error_cleared' | 'warning_set' | 'aux' | 'device_offline' | ...
-  description text,   -- 'Charger mode Bulk → Absorb'
-  severity text       -- 'info' | 'warning' | 'error'
-)
-
--- 1-minute rollups (avg/min/max of key metrics) and a daily summary
-readings_1min (...),  daily_summary (...)
-```
-
-Code-to-label tables (`ref_inverter_modes`, `ref_cc_charger_modes`, ...) are also created in the database from the same Python constants, so the DB is self-describing.
+Rollups (`readings_1min`, `daily_summary`) arrive in M4.
 
 ### 5.3 Volume and retention
 - About 3 device rows per second, roughly 260k rows/day, about 30–40 MB/day including indexes.
-- Reading tables are **range-partitioned by month** on `ts`, with BRIN indexes on `ts`.
-- Retention (configurable, **decided 2026-11-27**): **full 1-second data for 30 days**, 1-minute rollups and daily summaries kept indefinitely, raw packets 30 days. Dropping an old month is just dropping its partition.
+- `raw_packets` and the three reading tables are **range-partitioned by local day** on their timestamp. `solarmon_ensure_partitions(from, to)` creates days as needed; the writer calls it for each new day it sees, including old days when replaying a backlog.
+- Retention (configurable, **decided 2026-11-27**): **full 1-second data for 30 days**, 1-minute rollups and daily summaries kept indefinitely, raw packets 30 days. Expiring a day is just dropping its partition (M4, once rollups exist, so no history is lost).
 
 ### 5.4 The app's own Postgres instance
 - A **dedicated cluster** created with `initdb` from Homebrew `postgresql@18`, separate from the existing `brew services` server on 5432.
 - **Data directory:** `~/Library/Application Support/SolarMon/pgdata`. It must **not** be inside iCloud Drive: iCloud syncing a live Postgres data directory will corrupt it. (The repo itself lives at `~/Code/solarmon`, also outside iCloud.)
-- **Port 5433**, listening on `localhost` only, Unix-socket peer/trust authentication for the local user.
-- Managed by the CLI: `solarmon db init | start | stop | status | migrate | backup`.
-- Started at login by its own launchd agent (`com.solarmon.postgres`).
-- Schema migrations are numbered SQL files (`migrations/001_init.sql`, …) applied by a small runner that tracks versions in `schema_migrations`.
-- Nightly `pg_dump` to a configurable backup folder (iCloud Drive is fine for dumps).
+- **Unix socket only** (`~/Library/Application Support/SolarMon/run`, port number 5433 names the socket file); TCP is off. **Peer authentication**: only the macOS user who owns it can connect. GUI tools can connect through the socket path; `solarmon db psql` opens a SQL prompt.
+- The server is always started with `LC_ALL` set. On macOS it otherwise refuses to start ("postmaster became multithreaded during startup") when launched without a locale, e.g. from launchd.
+- Server log: `~/Library/Application Support/SolarMon/logs/postgres.log`.
+- Managed by the CLI: `solarmon db init | start | stop | status | migrate | psql | backup`. `solarmon run` starts the server and applies pending migrations itself.
+- Started at login by its own launchd agent (`com.solarmon.postgres`) from M5.
+- Schema migrations are numbered SQL files (`src/solarmon/db/migrations/001_init.sql`, …) applied by a small runner that tracks versions in `schema_migrations`. Device names are re-synced from config.toml on every start.
+- `solarmon db backup` writes a `pg_dump` file to `~/Library/Application Support/SolarMon/backups` (or `--out`; iCloud Drive is fine for dumps). Nightly scheduling is M5.
 
 ---
 
@@ -383,7 +302,6 @@ solarmon/
 ├── pyproject.toml
 ├── README.md
 ├── docs/DESIGN.md
-├── migrations/001_init.sql ...
 ├── src/solarmon/
 │   ├── __main__.py          # CLI: run, replay, decode, import-log, info (db ... from M2)
 │   ├── config.py            # settings (TOML file + env overrides)
@@ -396,10 +314,13 @@ solarmon/
 │   │   ├── common.py        # field/checksum helpers, Reading base class
 │   │   └── tables.py        # all OutBack code → label tables
 │   ├── hub.py               # latest state, FNDC accumulation, event detection
+│   ├── derived.py           # battery current/power, Ah remaining, time to full/empty
 │   ├── db/
 │   │   ├── instance.py      # initdb / pg_ctl management
-│   │   ├── migrate.py
-│   │   └── writer.py        # batched COPY + spool on failure
+│   │   ├── migrate.py       # migration runner, reference labels, device names
+│   │   ├── rows.py          # readings → table rows
+│   │   ├── writer.py        # batched inserts + spool on failure
+│   │   └── migrations/001_init.sql
 │   ├── rollup.py
 │   ├── web/
 │   │   ├── app.py           # FastAPI: REST + WebSocket
@@ -407,7 +328,7 @@ solarmon/
 │   └── replay.py
 └── tests/
     ├── fixtures/            # live captures + the prototype's August log
-    └── test_decoder_*.py, test_hub.py, test_writer.py
+    └── test_decoder.py, test_packet.py, test_hub.py, test_config_and_derived.py, test_db.py
 ```
 
 The early prototype (`main.py`, `datapipe.py`, `sql_stuff`, `solar_log.txt`) was removed after M1; it remains in git history (commit `40d1886`). Its August log is kept as a test fixture.
@@ -442,7 +363,7 @@ The early prototype (`main.py`, `datapipe.py`, `sql_stuff`, `solar_log.txt`) was
 | App restart | Ingestion resumes; gaps are visible in charts rather than interpolated |
 | MATE3s IP changes | Irrelevant: we listen on all interfaces; source IP is recorded |
 
-Logging uses Python `logging` to rotating files in `~/Library/Logs/SolarMon/`. The prototype's text log is replaced by the `raw_packets` table.
+Logs go to `~/Library/Application Support/SolarMon/logs/` (the PostgreSQL server log is there from M2; app logging to a rotating file arrives with the launchd service in M5). The prototype's text log is replaced by the `raw_packets` table.
 
 ---
 
@@ -460,7 +381,7 @@ Logging uses Python `logging` to rotating files in `~/Library/Logs/SolarMon/`. T
 | # | Milestone | Done when |
 |---|---|---|
 | M1 ✅ | **Decoder + capture** (done 2026-11-27) | `solarmon run --no-db` prints decoded readings from the live stream; decoder tests pass; raw packets are recorded to a file for replay |
-| M2 | **Own Postgres + storage** | `solarmon db init` creates the cluster; migrations run; live data lands in readable tables; spool-on-failure works |
+| M2 ✅ | **Own Postgres + storage** (done 2026-11-27) | `solarmon db init` creates the cluster; migrations run; live data lands in readable tables; spool-on-failure works |
 | M3 | **Live dashboard** | Power-flow screen updates every second from the WebSocket, with stale detection |
 | M4 | **History, energy, events** | Charts, mode timeline, daily energy, event log; rollups and retention running |
 | M5 | **Run as a service** | launchd agents, nightly backups, System screen; survives reboot |

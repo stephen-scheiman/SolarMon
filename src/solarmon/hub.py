@@ -69,6 +69,9 @@ class Hub:
     stale_after: timedelta = timedelta(seconds=10)
     max_events: int = 500
     names: dict[int, str] = field(default_factory=dict)  # HUB port -> display name
+    # Devices already recorded (port -> device type), e.g. loaded from the database, so a
+    # restart doesn't log them as newly detected.
+    known_devices: dict[int, int] = field(default_factory=dict)
 
     devices: dict[int, DeviceState] = field(default_factory=dict)
     fndc_values: dict[int, dict[str, AccumulatedValue]] = field(default_factory=dict)
@@ -112,7 +115,9 @@ class Hub:
         state = self.devices.get(r.port)
         prev = None
         if state is None or state.device_type != r.device_type:
-            ev.append(Event(now, r.port, "device_detected", f"{self._label(r)} detected: {r.model}", "info"))
+            if self.known_devices.get(r.port) != r.device_type:
+                ev.append(Event(now, r.port, "device_detected", f"{self._label(r)} detected: {r.model}", "info"))
+                self.known_devices[r.port] = r.device_type
             self.devices[r.port] = DeviceState(r.port, r.device_type, r.model, r, now, now)
         else:
             prev = state.latest
