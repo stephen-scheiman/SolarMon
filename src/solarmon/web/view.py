@@ -1,0 +1,268 @@
+"""The dashboard's view model: live state shaped for the page, as plain JSON-able data."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+
+from ..config import Settings
+from ..decoder import BatteryMonitorReading, ChargeControllerReading, InverterReading
+from ..derived import battery_status, format_hours, visible_shunts, voltage_band
+from ..hub import Hub
+from .trends import Trends
+
+FLOW_THRESHOLD_W = 5  # below this a line is drawn idle
+
+
+@dataclass
+class LiveState:
+    hub: Hub
+    settings: Settings
+    trends: Trends = field(default_factory=Trends)
+    writer: object | None = None  # db.writer.DbWriter when the database is in use
+    last_sample: dict = field(default_factory=dict)
+    last_sample_at: datetime | None = None
+
+
+def _iso(t: datetime | None) -> str | None:
+    return t.isoformat() if t else None
+
+
+def _online(hub: Hub, port: int) -> bool:
+    s = hub.devices.get(port)
+    return bool(s and s.online)
+
+
+def _status(live: LiveState, now: datetime) -> dict:
+    hub = live.hub
+    age = (now - hub.last_packet_at).total_seconds() if hub.last_packet_at else None
+    stale = age is None or age > hub.stale_after.total_seconds()
+    db = None
+    if live.writer is not None:
+        st = live.writer.stats
+        db = {
+            "ok": bool(st.connected and not st.last_error),
+            "text": live.writer.describe(now),
+            "packets_written": st.packets_written,
+            "spooled": st.spooled_lines,
+        }
+    return {
+        "now": _iso(now),
+        "last_packet_at": _iso(hub.last_packet_at),
+        "age_s": round(age, 1) if age is not None else None,
+        "stale": stale,
+        "waiting": hub.last_packet_at is None,
+        "packet_rate": round(hub.packet_rate(), 2),
+        "mac": hub.mac,
+        "source_ip": hub.source_ip,
+        "counters": {
+            "data": hub.data_packets,
+            "ignored": hub.ignored_packets,
+            "errors": hub.error_count,
+        },
+        "db": db,
+    }
+
+
+def _solar(live: LiveState) -> dict:
+    hub, s = live.hub, live.settings
+    ccs = []
+    for r in hub.readings_of(ChargeControllerReading):
+        ccs.append(
+            {
+                "port": r.port,
+                "name": s.device_names.get(r.port, f"Charge controller {r.port:02d}"),
+                "online": _online(hub, r.port),
+                "mode": r.charger_mode,
+                "pv_voltage_v": r.pv_voltage_v,
+                "pv_current_a": r.pv_current_a,
+                "pv_power_w": r.pv_power_w,
+                "charge_current_a": r.charge_current_a,
+                "charge_power_w": r.charge_power_w,
+                "battery_voltage_v": r.battery_voltage_v,
+                "kwh_today": r.daily_energy_kwh,
+                "ah_today": r.daily_amp_hours,
+                "aux_mode": r.aux_mode,
+                "aux_active": r.aux_active,
+                "errors": r.errors,
+            }
+        )
+    online = [c for c in ccs if c["online"]]
+    return {
+        "controllers": ccs,
+        "total_pv_w": sum(c["pv_power_w"] for c in online),
+        "total_charge_w": sum(c["charge_power_w"] for c in online),
+        "total_charge_a": round(sum(c["charge_current_a"] for c in online), 1),
+        "kwh_today": round(sum(c["kwh_today"] for c in ccs), 1),
+    }
+
+
+def _battery(live: LiveState) -> dict:
+    hub, s = live.hub, live.settings
+    bms = hub.readings_of(BatteryMonitorReading)
+    if not bms:
+        return {"present": False}
+    r = bms[0]
+    bs = battery_status(r, s)
+    state = None
+    if bs.current_a is not None:
+        state = "charging" if bs.current_a >= 0.5 else "discharging" if bs.current_a <= -0.5 else "idle"
+    eta = None
+    if bs.hours_to_full is not None:
+        eta = f"≈ {format_hours(bs.hours_to_full)} to full"
+    elif bs.hours_to_empty is not None:
+        eta = f"≈ {format_hours(bs.hours_to_empty)} to empty"
+    band = voltage_band(r.battery_voltage_v, s.battery_chemistry)
+    vals = hub.fndc_values.get(r.port, {})
+    today = {
+        k: {"label": v.label, "value": v.value, "unit": v.unit}
+        for k, v in vals.items()
+        if k.startswith("todays_") or k == "days_since_full"
+    }
+    return {
+        "present": True,
+        "port": r.port,
+        "online": _online(hub, r.port),
+        "soc_pct": r.state_of_charge_pct,
+        "voltage_v": r.battery_voltage_v,
+        "current_a": bs.current_a,
+        "power_w": bs.power_w,
+        "state": state,
+        "capacity_ah": bs.capacity_ah,
+        "remaining_ah": bs.remaining_ah,
+        "eta": eta,
+        "band": {"key": band[0], "label": band[1]} if band else None,
+        "chemistry": s.battery_chemistry,
+        "temp_c": r.battery_temp_c if s.has_temperature_sensor else None,
+        "charge_params_met": r.charge_params_met,
+        "other_shunts": [
+            {"label": lbl, "current_a": sh.current_a}
+            for lbl, sh in visible_shunts(r, s)
+            if sh.name != s.battery_shunt
+        ],
+        "today": today,
+    }
+
+
+def _inverter(live: LiveState) -> dict:
+    hub, s = live.hub, live.settings
+    invs = hub.readings_of(InverterReading)
+    if not invs:
+        return {"present": False}
+    r = invs[0]
+    return {
+        "present": True,
+        "port": r.port,
+        "name": s.device_names.get(r.port, r.model.replace(" inverter", "")),
+        "model": r.model,
+        "online": _online(hub, r.port),
+        "mode": r.operating_mode,
+        "mode_code": r.operating_mode_code,
+        "ac_mode": r.ac_mode,
+        "battery_voltage_v": r.battery_voltage_v,
+        "load_w": r.total_load_power_w,
+        "output_w": r.total_output_power_w,
+        "legs": [
+            {
+                "name": leg.name,
+                "output_v": leg.output_v,
+                "inverter_current_a": leg.inverter_current_a,
+                "charger_current_a": leg.charger_current_a,
+                "buy_current_a": leg.buy_current_a,
+                "load_current_a": leg.load_current_a,
+                "load_w": leg.load_power_w,
+            }
+            for leg in r.legs
+        ],
+        "aux_on": r.aux_output_on,
+        "relay_on": r.relay_output_on,
+        "nominal_vac": r.nominal_vac,
+        "errors": r.errors,
+        "warnings": r.warnings,
+    }
+
+
+def _generator(live: LiveState) -> dict:
+    """The AC source. Off-grid systems only have a generator (on the Radian's GEN input)."""
+    invs = live.hub.readings_of(InverterReading)
+    if not invs:
+        return {"present": False, "label": "Generator" if not live.settings.has_grid else "AC input"}
+    r = invs[0]
+    gen_v = [l.gen_input_v if l.gen_input_v is not None else l.grid_input_v for l in r.legs]
+    input_v = max((v for v in gen_v if v is not None), default=0)
+    in_use = r.ac_mode_code == 2
+    power = sum(l.buy_current_a * (v or l.output_v) for l, v in zip(r.legs, gen_v)) if in_use else 0
+    status = {0: "Off", 1: "Connected, not in use", 2: "Running"}.get(r.ac_mode_code, r.ac_mode)
+    return {
+        "present": True,
+        "label": "Generator" if not live.settings.has_grid else "AC input",
+        "status": status,
+        "ac_mode": r.ac_mode,
+        "running": in_use,
+        "available": r.ac_mode_code in (1, 2),
+        "input_v": input_v,
+        "power_w": round(power),
+        "charging_a": round(sum(l.charger_current_a for l in r.legs), 1),
+    }
+
+
+def _flow(fid: str, src: str, dst: str, watts: float | None, kind: str, approx: bool = False) -> dict:
+    w = round(watts) if watts is not None else None
+    return {
+        "id": fid,
+        "from": src,
+        "to": dst,
+        "watts": w,
+        "active": w is not None and abs(w) >= FLOW_THRESHOLD_W,
+        "kind": kind,
+        "approx": approx,
+    }
+
+
+def _flows(solar: dict, battery: dict, inverter: dict, generator: dict) -> list[dict]:
+    flows = [
+        _flow(f"cc{c['port']}-battery", f"cc{c['port']}", "battery", c["charge_power_w"] if c["online"] else 0, "solar")
+        for c in solar["controllers"]
+    ]
+    if inverter.get("present"):
+        # DC drawn by the inverter = solar charge in - net into the battery (positive = DC → inverter).
+        if battery.get("present") and battery.get("power_w") is not None:
+            dc = solar["total_charge_w"] - battery["power_w"]
+        else:
+            dc = inverter["output_w"]
+        flows.append(_flow("battery-inverter", "battery", "inverter", dc, "dc", approx=True))
+        flows.append(_flow("inverter-loads", "inverter", "loads", inverter["load_w"], "ac"))
+        if generator.get("present"):
+            flows.append(_flow("generator-inverter", "generator", "inverter", generator["power_w"], "generator"))
+    return flows
+
+
+def build_view(live: LiveState, now: datetime, include_trends: bool = False) -> dict:
+    solar = _solar(live)
+    battery = _battery(live)
+    inverter = _inverter(live)
+    generator = _generator(live)
+    view = {
+        "status": _status(live, now),
+        "system": {
+            "off_grid": not live.settings.has_grid,
+            "battery_capacity_ah": live.settings.battery_capacity_ah,
+            "chemistry": live.settings.battery_chemistry,
+        },
+        "solar": solar,
+        "battery": battery,
+        "inverter": inverter,
+        "generator": generator,
+        "loads": {
+            "present": inverter.get("present", False),
+            "power_w": inverter.get("load_w", 0),
+            "legs": [{"name": l["name"], "load_w": l["load_w"], "output_v": l["output_v"]} for l in inverter.get("legs", [])],
+        },
+        "flows": _flows(solar, battery, inverter, generator),
+        "events": [e.to_dict() for e in reversed(list(live.hub.events)[-12:])],
+        "sample": {"t": live.last_sample_at.timestamp(), "values": live.last_sample} if live.last_sample_at else None,
+    }
+    if include_trends:
+        view["trends"] = live.trends.export()
+        view["trend_window_s"] = live.trends.window.total_seconds()
+    return view

@@ -184,7 +184,7 @@ LiFePO4 voltage is flat across most of its charge range, so **SOC from the FNDC 
 | **Decoder** | Pure functions: `decode_packet(text, ts) -> Packet`. Splits groups, dispatches on device type, applies tables/scales, returns typed records (`InverterReading`, `ChargeControllerReading`, `BatteryMonitorReading`). Unknown types or bad field counts produce a `DecodeError` record rather than an exception. No I/O. |
 | **Hub** | Holds the latest reading per device and the accumulated FNDC extra-data values; fans readings out to subscribers. Also detects **events**: mode changes, errors/warnings set or cleared, AUX on/off, device appearing or going silent. |
 | **DB Writer** | Buffers datagrams and events and writes them every 5 s (or 500 datagrams), one transaction per batch, with `INSERT … ON CONFLICT DO NOTHING` so a replayed batch can't duplicate rows. If Postgres can't be reached, the batch is appended to `spool/pending.jsonl` (raw datagrams + events); when the database is back the spool is re-decoded and written first. A batch the database *rejects* goes to `spool/rejected.jsonl` instead of blocking the spool. SIGTERM and Ctrl-C both flush the last batch. |
-| **Live API** | FastAPI app. `/ws/live` pushes the latest state about once a second; REST endpoints serve history, rollups, events and system info to the UI. Serves the static frontend. |
+| **Live API** | FastAPI app on Uvicorn, running in the same event loop (its own signal handling is off, so solarmon's shutdown flushes the database first). `GET /` serves the page; `GET /api/live` returns the current view; `/ws/live` sends the full view with 15-minute trends on connect, then the view plus one trend sample every second. History endpoints arrive in M4. |
 | **Rollup job** | Every minute, aggregates to 1-minute rows; nightly, writes the daily summary row. Runs as an asyncio task in the same process. |
 | **Replay tool** | `solarmon replay <file> [--speed 10x]` sends recorded raw packets to the UDP port, or straight into the decoder. It can also read the early prototype's log format. |
 
@@ -245,7 +245,7 @@ Rollups (`readings_1min`, `daily_summary`) arrive in M4.
 ### 6.1 Approach
 **Decided (2026-11-27): browser-based dashboard**, served by the app at `http://localhost:8080`, on this Mac only for now. Access from phones and tablets on the home network is deferred to a later iteration.
 
-Why the browser rather than a native Python GUI: animated SVG power-flow diagrams, smooth charts and responsive layouts are much easier to make polished in the browser. It also needs no packaging, works from any device in the house, and the Python side stays pure backend. The frontend is a small static app (HTML, CSS, a little JavaScript) with no build step to start with. Charts use a single library (uPlot or ECharts).
+Why the browser rather than a native Python GUI: animated SVG power-flow diagrams, smooth charts and responsive layouts are much easier to make polished in the browser. It also needs no packaging, works from any device in the house, and the Python side stays pure backend. The frontend is a small static app (HTML, CSS, a little JavaScript) with no build step and **no external libraries or CDNs** (it works with no internet connection). Sparklines and flow lines are hand-drawn SVG. A charting library may be added for the M4 history screens.
 
 ### 6.2 Screens
 
@@ -267,11 +267,12 @@ Why the browser rather than a native Python GUI: animated SVG power-flow diagram
   Status: ● all devices reporting · last packet 0.8 s ago · no errors · no warnings
 ```
 - Each node is a card placed where it sits physically. Lines carry animated particles whose direction and speed follow real power flow, and are greyed when there is no flow.
-- Battery: SOC ring gauge colored by level, with voltage, signed current (charging or discharging) and temperature.
+- Battery: SOC ring gauge colored by level, with voltage (and its LiFePO4 band), signed current, power, Ah stored and time to full or empty. Temperature is shown only if a real sensor is configured.
 - Mode badges use consistent colors (e.g. Bulk amber, Absorb orange, Float green, Silent grey; Inverter On blue, Error red).
 - Any active error or warning turns its node's border red or amber and shows the decoded text on the card.
 - Sparklines on each card show the last 15 minutes.
-- A connection indicator shows packet age; the screen visibly goes "stale" if packets stop.
+- A connection indicator shows packet age; the screen visibly goes "stale" if packets stop (server side, after `stale_after_s`) or if the page loses its connection to solarmon (client side, after 5 s); the page reconnects by itself.
+- **As built (M3):** controllers on the left, battery and inverter in the middle, generator and loads on the right, with a recent-events list and a "Battery today" card below. The battery→inverter line is an estimate (solar charge in − battery charge), labelled "≈". On a narrow window the cards stack and the lines are hidden. Recent events (24 h) and today's battery values are loaded from the database at start-up, so a restart doesn't start blank.
 
 **2. History**
 - Time-range picker (1 h, 24 h, 7 d, 30 d, custom).
@@ -323,12 +324,14 @@ solarmon/
 │   │   └── migrations/001_init.sql
 │   ├── rollup.py
 │   ├── web/
-│   │   ├── app.py           # FastAPI: REST + WebSocket
-│   │   └── static/          # dashboard frontend
+│   │   ├── app.py           # FastAPI: page, /api/live, /ws/live; embedded Uvicorn
+│   │   ├── view.py          # live view model (what the page shows)
+│   │   ├── trends.py        # 15-minute sparkline series, seeded from the database
+│   │   └── static/          # index.html, app.css, app.js
 │   └── replay.py
 └── tests/
     ├── fixtures/            # live captures + the prototype's August log
-    └── test_decoder.py, test_packet.py, test_hub.py, test_config_and_derived.py, test_db.py
+    └── test_decoder.py, test_packet.py, test_hub.py, test_config_and_derived.py, test_db.py, test_web.py
 ```
 
 The early prototype (`main.py`, `datapipe.py`, `sql_stuff`, `solar_log.txt`) was removed after M1; it remains in git history (commit `40d1886`). Its August log is kept as a test fixture.
@@ -341,11 +344,11 @@ The early prototype (`main.py`, `datapipe.py`, `sql_stuff`, `solar_log.txt`) was
 |---|---|---|
 | Python | 3.13 (3.14 if all dependencies support it) | Current; asyncio-native |
 | Env and packaging | `pyproject.toml` + a plain venv at `~/.venvs/solarmon` (editable install) | No extra tooling; venv kept outside the repo |
-| Web/API | FastAPI + Uvicorn | Async, WebSocket support, minimal |
+| Web/API | FastAPI + Uvicorn + `websockets` | Async, WebSocket support, minimal. Uvicorn needs the `websockets` package for WebSockets |
 | DB driver | psycopg 3 (async, `COPY` support) | Maintained, fast bulk insert |
 | Database | PostgreSQL 18 (Homebrew, already installed) | Dedicated cluster per §5.4 |
 | Config | TOML file at `~/Library/Application Support/SolarMon/config.toml` | |
-| Frontend | Static HTML/CSS/JS, uPlot or ECharts, SVG for the diagram | No Node toolchain needed |
+| Frontend | Static HTML/CSS/JS, hand-drawn SVG for the diagram and sparklines | No Node toolchain, no CDN |
 | Tests | pytest, hypothesis for decoder fuzzing | |
 | Service | launchd agents for `solarmon run` and the Postgres cluster | Starts at login, restarts on crash |
 
@@ -382,7 +385,7 @@ Logs go to `~/Library/Application Support/SolarMon/logs/` (the PostgreSQL server
 |---|---|---|
 | M1 ✅ | **Decoder + capture** (done 2026-11-27) | `solarmon run --no-db` prints decoded readings from the live stream; decoder tests pass; raw packets are recorded to a file for replay |
 | M2 ✅ | **Own Postgres + storage** (done 2026-11-27) | `solarmon db init` creates the cluster; migrations run; live data lands in readable tables; spool-on-failure works |
-| M3 | **Live dashboard** | Power-flow screen updates every second from the WebSocket, with stale detection |
+| M3 ✅ | **Live dashboard** (done 2026-11-27) | Power-flow screen updates every second from the WebSocket, with stale detection |
 | M4 | **History, energy, events** | Charts, mode timeline, daily energy, event log; rollups and retention running |
 | M5 | **Run as a service** | launchd agents, nightly backups, System screen; survives reboot |
 | Later | Mobile access (phones/tablets on the home network, with access hardening); alerts (low SOC, errors, generator start) as macOS notifications or push; CSV export |

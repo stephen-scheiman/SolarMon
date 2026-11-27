@@ -37,3 +37,8 @@ full_detail_days = 30 # 1-second data kept this long; 1-minute rollups kept inde
 # port = 5433             # names the Unix socket; TCP is off
 # bin_dir = "/opt/homebrew/opt/postgresql@18/bin"   # default: found automatically
 # flush_interval_s = 5
+
+# Dashboard (served by `solarmon run`)
+[web]
+bind = "127.0.0.1"    # this Mac only
+port = 8080

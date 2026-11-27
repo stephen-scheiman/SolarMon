@@ -1,4 +1,4 @@
-"""Values derived from readings plus installation settings (shared by the terminal and, later, the dashboard)."""
+"""Values derived from readings plus installation settings (shared by the terminal and the dashboard)."""
 
 from __future__ import annotations
 
@@ -52,8 +52,31 @@ def battery_status(bm: BatteryMonitorReading, settings: Settings) -> BatteryStat
 
 
 def format_hours(h: float) -> str:
-    if h < 1:
-        return f"{round(h * 60)} min"
+    minutes = round(h * 60)
+    if minutes < 60:
+        return f"{minutes} min"
     if h < 48:
-        return f"{int(h)} h {round((h % 1) * 60):02d} min"
+        hours, mins = divmod(minutes, 60)
+        return f"{hours} h {mins:02d} min"
     return f"{h / 24:.1f} days"
+
+
+# Pack voltage bands for a 16S (48 V nominal) LiFePO4 bank: (upper bound, key, label).
+# See docs/DESIGN.md §3.5. Voltage is secondary to SOC for LiFePO4 (flat curve).
+LIFEPO4_48V_BANDS = [
+    (48.0, "critical", "Critical low"),
+    (51.2, "low", "Low"),
+    (55.2, "normal", "Normal"),
+    (56.8, "charging", "Charging"),
+    (float("inf"), "over", "Over-voltage"),
+]
+
+
+def voltage_band(voltage_v: float | None, chemistry: str | None) -> tuple[str, str] | None:
+    """(key, label) for the battery voltage, or None if the chemistry has no bands defined."""
+    if voltage_v is None or not chemistry or chemistry.replace(" ", "").lower() not in {"lifepo4", "lfp"}:
+        return None
+    for upper, key, label in LIFEPO4_48V_BANDS:
+        if voltage_v < upper:
+            return key, label
+    return None

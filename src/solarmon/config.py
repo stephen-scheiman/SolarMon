@@ -37,6 +37,9 @@ class Settings:
     db_name: str = "solarmon"
     pg_bin_dir: Path | None = None  # None = find PostgreSQL on PATH / Homebrew
     db_flush_interval_s: float = 5.0
+    # Dashboard
+    web_bind: str = "127.0.0.1"  # this Mac only; mobile access is a later iteration
+    web_port: int = 8080
 
     @property
     def raw_dir(self) -> Path:
@@ -102,6 +105,10 @@ def apply_config(s: Settings, data: dict) -> Settings:
     if "bin_dir" in db:
         s.pg_bin_dir = Path(db["bin_dir"]).expanduser()
     s.db_flush_interval_s = float(db.get("flush_interval_s", s.db_flush_interval_s))
+
+    web = data.get("web", {})
+    s.web_bind = str(web.get("bind", s.web_bind))
+    s.web_port = int(web.get("port", s.web_port))
     return s
 
 

@@ -1,6 +1,6 @@
 """solarmon command line.
 
-  solarmon run [--no-db] [--format panel|lines|json] [--no-record]
+  solarmon run [--no-db] [--no-web] [--format panel|lines|json] [--no-record]
   solarmon db init|start|stop|status|migrate|psql|backup
   solarmon replay FILE [--speed N] [--udp HOST:PORT]
   solarmon decode FILE
@@ -32,6 +32,8 @@ from .hub import Hub
 class Pipeline:
     def __init__(self, hub: Hub, renderer: Renderer, recorder: RawRecorder | None, writer=None):
         self.hub, self.renderer, self.recorder, self.writer = hub, renderer, recorder, writer
+        self.live = None  # web.view.LiveState when the dashboard is on
+        self.status_prefix: str | None = None
 
     def handle(self, raw: RawDatagram) -> None:
         if self.recorder:
@@ -41,11 +43,15 @@ class Pipeline:
         if self.writer:
             self.writer.submit(raw, packet)
             self.writer.submit_events(events)
+        if self.live is not None and packet.readings:
+            self.live.last_sample = self.live.trends.sample(packet, self.live.settings)
+            self.live.last_sample_at = packet.received_at
         self.renderer.on_packet(packet, events)
         self._refresh(datetime.now(timezone.utc))
 
     def _refresh(self, now: datetime) -> None:
-        self.renderer.refresh(self.hub, now, self.writer.describe(now) if self.writer else None)
+        parts = [p for p in (self.status_prefix, self.writer.describe(now) if self.writer else None) if p]
+        self.renderer.refresh(self.hub, now, "  ·  ".join(parts) or None)
 
     async def ticker(self) -> None:
         while True:
@@ -80,12 +86,25 @@ async def _run(s: Settings, args) -> int:
 
         inst = PgInstance.from_settings(s)
         pipe.writer = DbWriter(inst.conninfo(), s)
-        pipe.hub.known_devices = _known_devices(inst)
+        from .db.seed import try_seed_hub
+
+        try_seed_hub(pipe.hub, inst.conninfo())
         writer_task = asyncio.create_task(pipe.writer.run())
+    web_server = web_task = None
+    if not args.no_web:
+        try:
+            web_server, web_task, url = _start_web(pipe, s, args.web_port or s.web_port)
+        except OSError as e:
+            print(f"Dashboard not started: port {args.web_port or s.web_port} is unavailable ({e.strerror}).", file=sys.stderr)
+            url = None
+        if url:
+            pipe.status_prefix = f"Dashboard {url}"
     if pipe.renderer.fmt != "panel":
         where = f", recording to {s.raw_dir}" if pipe.recorder else ""
         db = f", writing to database {s.db_name}" if pipe.writer else ""
         print(f"Listening on UDP {s.udp_bind}:{args.port or s.udp_port}{where}{db}", file=sys.stderr)
+        if pipe.status_prefix:
+            print(pipe.status_prefix, file=sys.stderr)
     tick = asyncio.create_task(pipe.ticker())
     # SIGTERM (launchd, `kill`, `timeout`) should shut down as cleanly as Ctrl-C, so the
     # last batch is written rather than lost.
@@ -101,6 +120,12 @@ async def _run(s: Settings, args) -> int:
     finally:
         tick.cancel()
         transport.close()
+        if web_server is not None:
+            web_server.should_exit = True
+            try:
+                await asyncio.wait_for(web_task, timeout=5)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                web_task.cancel()
         if writer_task:
             writer_task.cancel()
             await pipe.writer.close()  # final flush (spools if the database is down)
@@ -108,14 +133,33 @@ async def _run(s: Settings, args) -> int:
             pipe.recorder.close()
 
 
-def _known_devices(inst) -> dict[int, int]:
-    import psycopg
+def _start_web(pipe: Pipeline, s: Settings, port: int):
+    """Start the dashboard in this event loop. Raises OSError if the port can't be bound."""
+    from .web.app import create_app, make_server
+    from .web.trends import Trends, seed_from_db
+    from .web.view import LiveState
 
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        with psycopg.connect(**inst.conninfo(), connect_timeout=5) as conn:
-            return dict(conn.execute("SELECT port, device_type FROM devices").fetchall())
-    except psycopg.Error:
-        return {}
+        sock.bind((s.web_bind, port))
+    except OSError:
+        sock.close()
+        raise
+    sock.listen(16)
+    sock.setblocking(False)
+
+    trends = Trends()
+    if pipe.writer is not None:
+        try:
+            seed_from_db(trends, pipe.writer.conninfo)
+        except Exception:
+            pass  # sparklines just start empty
+    pipe.live = LiveState(hub=pipe.hub, settings=s, trends=trends, writer=pipe.writer)
+    server = make_server(create_app(pipe.live), s.web_bind, port)
+    task = asyncio.create_task(server.serve(sockets=[sock]))
+    host = "localhost" if s.web_bind in ("127.0.0.1", "0.0.0.0") else s.web_bind
+    return server, task, f"http://{host}:{port}"
 
 
 def _prepare_database(s: Settings) -> str | None:
@@ -311,6 +355,7 @@ def cmd_info(s: Settings, args) -> int:
     print(f"system:      {'grid-connected' if s.has_grid else 'off-grid (generator only)'}")
     print(f"retention:   {s.full_detail_days} days of full detail")
     print(f"database:    {s.db_name} in {s.pg_data_dir} (socket {s.pg_socket_dir}, port {s.db_port})")
+    print(f"dashboard:   http://{s.web_bind}:{s.web_port}")
     return 0
 
 
@@ -323,6 +368,8 @@ def main(argv: list[str] | None = None) -> int:
 
     r = sub.add_parser("run", help="listen to the live MATE3s stream")
     r.add_argument("--no-db", action="store_true", help="don't write to the database")
+    r.add_argument("--no-web", action="store_true", help="don't serve the browser dashboard")
+    r.add_argument("--web-port", type=int, help="dashboard port (default from config, 8080)")
     r.add_argument("--no-record", action="store_true", help="don't save raw datagrams")
     r.add_argument("--port", type=int, help="UDP port (default from config, 57027)")
     r.add_argument("--format", **fmt)

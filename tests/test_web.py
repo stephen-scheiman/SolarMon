@@ -1,0 +1,145 @@
+import tomllib
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from solarmon.config import Settings, apply_config
+from solarmon.decoder import decode_packet
+from solarmon.derived import format_hours, voltage_band
+from solarmon.hub import Hub
+from solarmon.web.app import create_app
+from solarmon.web.trends import Trends
+from solarmon.web.view import LiveState, build_view
+
+EXAMPLE = Path(__file__).parent.parent / "config.example.toml"
+T0 = datetime(2026, 11, 27, 18, 0, tzinfo=timezone.utc)
+LIVE = (
+    "[0090EA-E0FC3F]<01,6,01,00,00,00,000,000,122,01,00,00,00,000,000,123,02,000,00,528,076,000>"
+    "<02,3,00,05,03,100,002,06,03,000,02,534,0005,00><03,3,00,24,19,067,011,05,03,000,02,533,0022,00>"
+    "<04,4,0221,0002,0002,08,00039,534,047,000,00,08>"
+)
+# Generator running: AC mode 02 (AC Use), 240 V on GEN, buying 8 A per leg, charging 5 A
+GEN = (
+    "[0090EA-E0FC3F]<01,6,02,05,08,00,000,240,121,02,05,08,00,000,241,121,03,000,02,544,076,000>"
+    "<04,4,0400,0002,0002,08,00039,544,047,000,00,08>"
+)
+
+
+@pytest.fixture
+def settings() -> Settings:
+    return apply_config(Settings(), tomllib.loads(EXAMPLE.read_text()))
+
+
+def live_state(settings, *payloads, start=T0) -> LiveState:
+    hub = Hub(names=settings.device_names)
+    live = LiveState(hub=hub, settings=settings, trends=Trends())
+    for i, p in enumerate(payloads):
+        pkt = decode_packet(p, start + timedelta(seconds=i), "192.168.68.101")
+        hub.ingest(pkt)
+        live.last_sample = live.trends.sample(pkt, settings)
+        live.last_sample_at = pkt.received_at
+    return live
+
+
+# ------------------------------------------------------------------ view model
+def test_view_solar_and_flows(settings):
+    v = build_view(live_state(settings, LIVE), T0 + timedelta(seconds=1))
+    names = [(c["name"], c["mode"], c["pv_power_w"]) for c in v["solar"]["controllers"]]
+    assert names == [("Shop Panels", "Bulk", 300), ("Post Panels", "Bulk", 1273)]
+    assert v["solar"]["total_pv_w"] == 1573
+    assert v["solar"]["kwh_today"] == 1.3
+    flows = {f["id"]: f for f in v["flows"]}
+    assert flows["cc2-battery"]["watts"] == 299 and flows["cc2-battery"]["kind"] == "solar"
+    assert flows["inverter-loads"]["watts"] == 245
+    # DC to the inverter ≈ solar charge in − battery charge
+    assert flows["battery-inverter"]["watts"] == (299 + 1306) - round(22.1 * 53.4)
+    assert flows["battery-inverter"]["approx"] is True
+    assert flows["generator-inverter"]["active"] is False
+
+
+def test_view_battery(settings):
+    b = build_view(live_state(settings, LIVE), T0)["battery"]
+    assert b["soc_pct"] == 47 and b["current_a"] == 22.1 and b["state"] == "charging"
+    assert b["remaining_ah"] == 206.8 and b["capacity_ah"] == 440
+    assert b["eta"].startswith("≈ ") and b["eta"].endswith("to full")
+    assert b["band"] == {"key": "normal", "label": "Normal"}
+    assert b["temp_c"] is None  # no real sensor configured
+    assert b["today"]["todays_net_input_ah"]["value"] == 39
+    assert b["other_shunts"] == []  # B and C are unused
+
+
+def test_view_generator_off_and_running(settings):
+    off = build_view(live_state(settings, LIVE), T0)["generator"]
+    assert off["label"] == "Generator" and off["status"] == "Off" and not off["running"]
+    on = build_view(live_state(settings, GEN), T0)
+    g = on["generator"]
+    assert g["running"] and g["status"] == "Running"
+    assert g["input_v"] == 241
+    assert g["power_w"] == 8 * 240 + 8 * 241
+    assert g["charging_a"] == 10
+    assert on["inverter"]["mode"] == "Charge"
+    gen_flow = next(f for f in on["flows"] if f["id"] == "generator-inverter")
+    assert gen_flow["active"] and gen_flow["watts"] == g["power_w"]
+
+
+def test_view_status_live_and_stale(settings):
+    live = live_state(settings, LIVE)
+    assert build_view(live, T0 + timedelta(seconds=2))["status"]["stale"] is False
+    st = build_view(live, T0 + timedelta(seconds=30))["status"]
+    assert st["stale"] is True and st["age_s"] == 30
+    empty = build_view(LiveState(hub=Hub(), settings=settings), T0)
+    assert empty["status"]["waiting"] and empty["battery"] == {"present": False}
+
+
+def test_view_marks_offline_device_and_drops_its_flow(settings):
+    live = live_state(settings, LIVE)
+    live.hub.check_stale(T0 + timedelta(seconds=11))
+    v = build_view(live, T0 + timedelta(seconds=11))
+    assert all(not c["online"] for c in v["solar"]["controllers"])
+    assert v["solar"]["total_pv_w"] == 0
+    assert all(not f["active"] for f in v["flows"] if f["kind"] == "solar")
+
+
+def test_trends_sample_and_export(settings):
+    live = live_state(settings, *[LIVE] * 20)
+    assert live.last_sample == {"pv_w:2": 300, "pv_w:3": 1273, "charge_w": 1605, "soc": 47,
+                                "battery_w": round(22.1 * 53.4), "load_w": 245}
+    exported = live.trends.export(step_s=5)
+    assert len(exported["soc"]) == 4  # 20 one-second samples thinned to 5 s steps
+    old = live_state(settings, LIVE, start=T0 - timedelta(minutes=20))
+    old.trends.sample(decode_packet(LIVE, T0), settings)
+    assert len(old.trends.series["soc"]) == 1  # older than 15 minutes is dropped
+
+
+def test_voltage_band_and_hours():
+    assert voltage_band(47.9, "LiFePO4") == ("critical", "Critical low")
+    assert voltage_band(50.0, "LiFePO4")[0] == "low"
+    assert voltage_band(53.4, "LiFePO4")[0] == "normal"
+    assert voltage_band(56.0, "lifepo4")[0] == "charging"
+    assert voltage_band(57.0, "LiFePO4")[0] == "over"
+    assert voltage_band(53.4, None) is None and voltage_band(53.4, "AGM") is None
+    assert format_hours(1.999) == "2 h 00 min"  # was "1 h 60 min"
+    assert format_hours(0.999) == "1 h 00 min"
+
+
+# ------------------------------------------------------------------------- API
+def test_page_static_and_snapshot(settings):
+    client = TestClient(create_app(live_state(settings, LIVE)))
+    page = client.get("/")
+    assert page.status_code == 200 and "SolarMon" in page.text and "/static/app.js" in page.text
+    assert client.get("/static/app.js").status_code == 200
+    assert client.get("/static/app.css").status_code == 200
+    snap = client.get("/api/live").json()
+    assert snap["solar"]["controllers"][0]["name"] == "Shop Panels"
+    assert "soc" in snap["trends"]
+
+
+def test_websocket_sends_full_view_then_updates(settings):
+    client = TestClient(create_app(live_state(settings, LIVE), tick_s=0.01))
+    with client.websocket_connect("/ws/live") as ws:
+        first = ws.receive_json()
+        assert "trends" in first and first["battery"]["soc_pct"] == 47
+        update = ws.receive_json()
+        assert "trends" not in update and update["sample"]["values"]["soc"] == 47

@@ -2,7 +2,7 @@
 
 Monitors an OutBack solar system through the MATE3s UDP data stream. See [docs/DESIGN.md](docs/DESIGN.md).
 
-**Status:** milestones 1–2 done (decoder, capture, own PostgreSQL database). The browser dashboard is M3.
+**Status:** milestones 1–3 done (decoder, capture, own PostgreSQL database, live browser dashboard). History charts are M4.
 
 ## Setup
 
@@ -24,10 +24,11 @@ solarmon db init
 Then:
 
 ```bash
-solarmon run                         # live panel; readings written to the database every 5 s
+solarmon run                         # dashboard at http://localhost:8080 + terminal panel; readings saved every 5 s
 solarmon run --format lines          # one line per packet, plus events
 solarmon run --format json           # full decoded packets as JSON lines
 solarmon run --no-db                 # don't use the database
+solarmon run --no-web                # no dashboard (or --web-port 8081 to move it)
 solarmon db status                   # is it running, row counts, size
 solarmon db psql                     # SQL prompt; try: SELECT * FROM v_latest_charge_controllers;
 solarmon db backup                   # pg_dump to ~/Library/Application Support/SolarMon/backups

@@ -1,0 +1,261 @@
+/* SolarMon dashboard. Dark by default; follows the system's light appearance. */
+:root {
+  --bg: #0a0f1c;
+  --bg-glow: radial-gradient(1200px 600px at 20% -10%, rgba(245, 165, 36, 0.08), transparent 60%),
+             radial-gradient(900px 500px at 100% 0%, rgba(59, 130, 246, 0.08), transparent 60%);
+  --panel: rgba(255, 255, 255, 0.035);
+  --panel-solid: #121828;
+  --border: rgba(255, 255, 255, 0.08);
+  --text: #e8ebf3;
+  --muted: #8a93a8;
+  --line: rgba(255, 255, 255, 0.10);
+
+  --solar: #f5a524;
+  --orange: #fb7a2c;
+  --battery: #22c55e;
+  --ac: #3b82f6;
+  --gen: #a855f7;
+  --danger: #ef4444;
+  --warn: #f59e0b;
+
+  --radius: 16px;
+  --shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 10px 30px rgba(0, 0, 0, 0.25);
+  color-scheme: dark;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f3f5fa;
+    --bg-glow: radial-gradient(1200px 600px at 20% -10%, rgba(245, 165, 36, 0.12), transparent 60%),
+               radial-gradient(900px 500px at 100% 0%, rgba(59, 130, 246, 0.10), transparent 60%);
+    --panel: #ffffff;
+    --panel-solid: #ffffff;
+    --border: #e2e6ef;
+    --text: #111827;
+    --muted: #6b7280;
+    --line: #d9dee8;
+    --shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 8px 24px rgba(16, 24, 40, 0.06);
+    color-scheme: light;
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg-glow), var(--bg);
+  background-attachment: fixed;
+  color: var(--text);
+  font: 15px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+}
+
+/* ------------------------------------------------------------------ top bar */
+.topbar {
+  display: flex; align-items: center; gap: 16px;
+  padding: 16px clamp(16px, 3vw, 40px);
+}
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 1.15rem; letter-spacing: 0.01em; }
+.brand svg { width: 26px; height: 26px; }
+.brand svg circle { fill: var(--solar); }
+.brand svg g { stroke: var(--solar); stroke-width: 2.5; stroke-linecap: round; }
+.clock { margin-left: auto; color: var(--muted); font-size: 0.9rem; }
+
+.pill {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 5px 12px; border-radius: 999px; font-size: 0.85rem; font-weight: 550;
+  border: 1px solid var(--border); background: var(--panel);
+}
+.pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.pill-live .dot { background: var(--battery); box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.6); animation: pulse 2s infinite; }
+.pill-wait .dot { background: var(--warn); }
+.pill-bad { border-color: color-mix(in srgb, var(--danger) 45%, transparent); }
+.pill-bad .dot { background: var(--danger); }
+@keyframes pulse {
+  0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.55); }
+  70% { box-shadow: 0 0 0 8px rgba(34, 197, 94, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+}
+
+.banner {
+  margin: 0 clamp(16px, 3vw, 40px) 8px;
+  padding: 10px 14px; border-radius: 12px;
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+  font-weight: 550;
+}
+.banner.warn {
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+}
+
+main { padding: 8px clamp(16px, 3vw, 40px) 24px; max-width: 1500px; margin: 0 auto; }
+
+/* ------------------------------------------------------------------- layout */
+.flow {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(230px, 1fr) minmax(270px, 1.12fr) minmax(270px, 1.12fr) minmax(220px, 0.95fr);
+  column-gap: clamp(44px, 5vw, 88px);
+  align-items: center;
+  padding: 8px 0 28px;
+}
+.col { display: flex; flex-direction: column; gap: 22px; position: relative; z-index: 1; }
+.cc-list { display: flex; flex-direction: column; gap: 22px; }
+
+.wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 0; }
+
+.lower { display: grid; grid-template-columns: 1.6fr 1fr; gap: 22px; }
+
+@media (max-width: 1080px) {
+  .flow { grid-template-columns: 1fr 1fr; row-gap: 22px; column-gap: 22px; align-items: stretch; }
+  .wires { display: none; }
+  .lower { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .flow { grid-template-columns: 1fr; }
+}
+
+/* -------------------------------------------------------------------- cards */
+.card {
+  position: relative; z-index: 1;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(6px);
+  transition: border-color 0.3s, opacity 0.3s;
+}
+.card > header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+.kicker { text-transform: uppercase; letter-spacing: 0.08em; font-size: 0.74rem; font-weight: 650; color: var(--muted); }
+.chem { margin-left: 8px; text-transform: none; letter-spacing: 0; font-weight: 500; opacity: 0.8; }
+
+.cc { border-top: 3px solid var(--solar); }
+.battery { border-top: 3px solid var(--battery); }
+.inverter { border-top: 3px solid var(--ac); }
+.loads { border-top: 3px solid var(--ac); }
+.generator { border-top: 3px solid var(--gen); }
+
+.card.has-error { border-color: color-mix(in srgb, var(--danger) 70%, transparent); }
+.card.has-warning { border-color: color-mix(in srgb, var(--warn) 70%, transparent); }
+.card.offline { opacity: 0.5; }
+body.stale .card { opacity: 0.55; }
+
+.hero { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.hero small { flex-basis: 100%; color: var(--muted); font-size: 0.8rem; margin-top: -4px; }
+.big { font-size: 2.3rem; font-weight: 680; letter-spacing: -0.02em; line-height: 1.1; }
+.hero.compact .big { font-size: 1.7rem; }
+.unit { font-size: 1rem; color: var(--muted); font-weight: 550; }
+.sub { margin: 4px 0 0; color: var(--muted); font-size: 0.88rem; }
+.sub strong { color: var(--text); font-weight: 600; }
+.muted { color: var(--muted); }
+
+.badge {
+  display: inline-block; padding: 2px 10px; border-radius: 999px;
+  font-size: 0.78rem; font-weight: 650; white-space: nowrap;
+  background: color-mix(in srgb, var(--muted) 18%, transparent); color: var(--muted);
+}
+.badge:empty { display: none; }
+.badge.amber { background: color-mix(in srgb, var(--solar) 18%, transparent); color: var(--solar); }
+.badge.orange { background: color-mix(in srgb, var(--orange) 18%, transparent); color: var(--orange); }
+.badge.green { background: color-mix(in srgb, var(--battery) 18%, transparent); color: var(--battery); }
+.badge.blue { background: color-mix(in srgb, var(--ac) 20%, transparent); color: var(--ac); }
+.badge.violet { background: color-mix(in srgb, var(--gen) 20%, transparent); color: var(--gen); }
+.badge.red { background: color-mix(in srgb, var(--danger) 20%, transparent); color: var(--danger); }
+
+.alerts { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.alerts:empty { display: none; }
+.alerts li { font-size: 0.84rem; font-weight: 600; padding: 3px 8px; border-radius: 8px; }
+.alerts li.error { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.alerts li.warning { color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, transparent); }
+
+/* --------------------------------------------------------------- solar */
+.solar-total {
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+  padding: 0 4px;
+}
+.solar-total .kicker { color: var(--solar); }
+.solar-total-w { font-size: 1.35rem; font-weight: 680; }
+
+/* ------------------------------------------------------------- battery */
+.soc { position: relative; width: min(190px, 70%); margin: 6px auto 10px; aspect-ratio: 1; }
+.ring { width: 100%; height: 100%; transform: rotate(-90deg); }
+.ring circle { fill: none; stroke-width: 10; }
+.ring .track { stroke: var(--line); }
+.ring .fill { stroke: var(--battery); stroke-linecap: round; stroke-dasharray: 0 400; transition: stroke-dasharray 0.8s ease, stroke 0.4s; }
+.ring .fill.mid { stroke: var(--warn); }
+.ring .fill.low { stroke: var(--danger); }
+.soc-text { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.soc-text .big { font-size: 2.7rem; }
+.soc-text small { color: var(--muted); font-size: 0.78rem; }
+
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }
+.stats > div { display: flex; flex-direction: column; }
+.label { font-size: 0.74rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.value { font-size: 1.02rem; font-weight: 620; }
+.band { font-size: 0.72rem; font-weight: 650; padding: 1px 7px; border-radius: 999px; vertical-align: 2px; }
+.band:empty { display: none; }
+.band.normal { color: var(--battery); background: color-mix(in srgb, var(--battery) 16%, transparent); }
+.band.charging { color: var(--ac); background: color-mix(in srgb, var(--ac) 16%, transparent); }
+.band.low { color: var(--warn); background: color-mix(in srgb, var(--warn) 16%, transparent); }
+.band.critical, .band.over { color: var(--danger); background: color-mix(in srgb, var(--danger) 16%, transparent); }
+.eta { margin: 10px 0 0; font-weight: 600; }
+.eta:empty { display: none; }
+
+/* ------------------------------------------------------------- inverter */
+.legs { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 0.9rem; }
+.legs th { text-align: right; font-weight: 550; color: var(--muted); font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.05em; padding: 0 0 4px; }
+.legs td { text-align: right; padding: 3px 0; border-top: 1px solid var(--border); }
+.legs th:first-child, .legs td:first-child { text-align: left; color: var(--muted); font-weight: 600; }
+
+/* ------------------------------------------------------------ sparklines */
+.spark-wrap { margin-top: 8px; position: relative; padding-top: 14px; }
+.spark-label { position: absolute; right: 0; top: 0; font-size: 0.68rem; line-height: 1; color: var(--muted); }
+.spark { display: block; width: 100%; height: 40px; overflow: visible; }
+.spark .line { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round; }
+.spark .area { fill: currentColor; opacity: 0.12; stroke: none; }
+.spark .zero { stroke: var(--line); stroke-dasharray: 2 3; }
+.solar-c { color: var(--solar); }
+.battery-c { color: var(--battery); }
+.ac-c { color: var(--ac); }
+
+/* ----------------------------------------------------------------- wires */
+.wire { fill: none; stroke-linecap: round; }
+.wire.base { stroke: var(--line); stroke-width: 3; transition: stroke 0.4s; }
+.wire.dash { stroke-width: 4.5; stroke-dasharray: 1.5 15; opacity: 0; transition: opacity 0.4s; }
+.wire.active.dash { opacity: 1; }
+.wire.solar { --c: var(--solar); }
+.wire.dc { --c: var(--battery); }
+.wire.ac { --c: var(--ac); }
+.wire.generator { --c: var(--gen); }
+.wire.active.base { stroke: color-mix(in srgb, var(--c) 38%, transparent); }
+.wire.active.dash { stroke: var(--c); }
+.flow-label rect { fill: var(--panel-solid); stroke: var(--border); }
+.flow-label text { fill: var(--text); font-size: 12px; font-weight: 620; }
+.flow-label.idle { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .pill-live .dot { animation: none; }
+}
+
+/* --------------------------------------------------------------- lower */
+.event-list { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; }
+.event-list li { display: grid; grid-template-columns: max-content 10px 1fr; gap: 10px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--border); font-size: 0.9rem; }
+.event-list li:first-child { border-top: 0; }
+.event-list time { color: var(--muted); font-size: 0.82rem; }
+.event-list .sev { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); align-self: center; }
+.event-list .sev.warning { background: var(--warn); }
+.event-list .sev.error { background: var(--danger); }
+.event-list .empty { display: block; color: var(--muted); }
+
+.today-list { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0; }
+.today-list dt { color: var(--muted); font-size: 0.88rem; }
+.today-list dd { margin: 0; text-align: right; font-weight: 620; }
+
+.footer {
+  padding: 8px clamp(16px, 3vw, 40px) 24px; color: var(--muted); font-size: 0.8rem;
+  max-width: 1500px; margin: 0 auto;
+}
+.footer .db-bad { color: var(--danger); font-weight: 600; }

@@ -228,3 +228,19 @@ def test_hub_skips_detected_events_for_known_devices():
     hub = Hub(known_devices={1: 6, 2: 3, 3: 3})
     ev = hub.ingest(decode_packet(LIVE, now()))
     assert [(e.kind, e.port) for e in ev] == [("device_detected", 4)]
+
+
+def test_seed_hub_restores_events_daily_values_and_devices(instance, settings, conn):
+    from solarmon.db.seed import seed_hub
+
+    t0 = now()
+    ev = [Event(t0, 3, "mode_change", "Post Panels (charge controller, port 03): charger mode Bulk → Absorb", "info")]
+    write(DbWriter(instance.conninfo(), settings), [RawDatagram(t0, None, LIVE)], ev)
+
+    hub = Hub(names=settings.device_names)
+    counts = seed_hub(hub, instance.conninfo())
+    assert counts == {"devices": 4, "events": 1, "battery_values": 1}
+    assert [e.description for e in hub.events] == [ev[0].description]
+    assert hub.fndc_values[4]["cf_corrected_net_battery_kwh"].value == -14.94
+    # devices already in the database aren't reported as newly detected
+    assert [e.kind for e in hub.ingest(decode_packet(LIVE, now()))] == []
