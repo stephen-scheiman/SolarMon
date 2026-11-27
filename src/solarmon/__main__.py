@@ -3,7 +3,7 @@
   solarmon run [--no-db] [--format panel|lines|json] [--no-record]
   solarmon replay FILE [--speed N] [--udp HOST:PORT]
   solarmon decode FILE
-  solarmon import-log solar_log.txt OUT.jsonl
+  solarmon import-log LEGACY_LOG.txt OUT.jsonl
   solarmon info
 """
 
@@ -58,7 +58,7 @@ async def _run(s: Settings, args) -> int:
         transport = await start_receiver(s.udp_bind, args.port or s.udp_port, queue)
     except OSError as e:
         if e.errno == errno.EADDRINUSE:
-            print(f"UDP port {args.port or s.udp_port} is already in use (another solarmon or the old datapipe.py?)", file=sys.stderr)
+            print(f"UDP port {args.port or s.udp_port} is already in use (is another solarmon already running?)", file=sys.stderr)
             return 1
         raise
     pipe = _make_pipeline(s, args.format, record=not args.no_record)
@@ -181,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--format", **fmt)
     r.set_defaults(fn=cmd_run)
 
-    rp = sub.add_parser("replay", help="replay a capture (.jsonl) or legacy solar_log.txt")
+    rp = sub.add_parser("replay", help="replay a capture (.jsonl) or a prototype-format log")
     rp.add_argument("file")
     rp.add_argument("--speed", type=float, default=1.0, help="playback speed multiplier; 0 = as fast as possible")
     rp.add_argument("--udp", metavar="HOST:PORT", help="send datagrams over UDP instead of decoding in-process")
@@ -193,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
     d.add_argument("--strict", action="store_true", help="exit 1 if any packet had decode errors")
     d.set_defaults(fn=cmd_decode)
 
-    il = sub.add_parser("import-log", help="convert the prototype's solar_log.txt to .jsonl capture format")
+    il = sub.add_parser("import-log", help="convert a prototype-format log to .jsonl capture format")
     il.add_argument("file")
     il.add_argument("out")
     il.set_defaults(fn=cmd_import_log)

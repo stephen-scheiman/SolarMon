@@ -23,7 +23,7 @@
 
 ## 2. The installation, as observed
 
-From `solar_log.txt` (121 packets, 2026-08-08/09) and live captures on 2026-11-27 (`tests/fixtures/capture_2026-11-27*.jsonl`), the system currently reporting is:
+From the prototype's log (121 packets, 2026-08-08/09, kept as `tests/fixtures/solar_log_2026-08.txt`) and live captures on 2026-11-27 (`tests/fixtures/capture_2026-11-27*.jsonl`), the system currently reporting is:
 
 | HUB port | Device type | Device | Notes |
 |---|---|---|---|
@@ -186,7 +186,7 @@ LiFePO4 voltage is flat across most of its charge range, so **SOC from the FNDC 
 | **DB Writer** | Buffers readings and writes in batches (every 5 s or 500 rows) using `COPY`. If Postgres is unavailable it spools to a local file and replays it when the database is back, so data isn't lost. |
 | **Live API** | FastAPI app. `/ws/live` pushes the latest state about once a second; REST endpoints serve history, rollups, events and system info to the UI. Serves the static frontend. |
 | **Rollup job** | Every minute, aggregates to 1-minute rows; nightly, writes the daily summary row. Runs as an asyncio task in the same process. |
-| **Replay tool** | `solarmon replay <file> [--speed 10x]` sends recorded raw packets to the UDP port, or straight into the decoder. It can also import the existing `solar_log.txt`. |
+| **Replay tool** | `solarmon replay <file> [--speed 10x]` sends recorded raw packets to the UDP port, or straight into the decoder. It can also read the early prototype's log format. |
 
 ### 4.2 Why a single process
 At about 1 packet per second the load is trivial. One process with asyncio tasks keeps deployment simple (one launchd service) while the internal boundaries (queues between tasks) still separate the parts. If the UI ever needs to restart independently, the receiver and writer can move into their own service without code changes, because they only talk through the Hub interface.
@@ -406,11 +406,11 @@ solarmon/
 │   │   └── static/          # dashboard frontend
 │   └── replay.py
 └── tests/
-    ├── fixtures/            # real captured packets (from solar_log.txt) + app-note examples
+    ├── fixtures/            # live captures + the prototype's August log
     └── test_decoder_*.py, test_hub.py, test_writer.py
 ```
 
-The existing `main.py` / `datapipe.py` / `sql_stuff` prototypes are superseded. Their field mappings are checked against §3.3 and carried into the decoder tests.
+The early prototype (`main.py`, `datapipe.py`, `sql_stuff`, `solar_log.txt`) was removed after M1; it remains in git history (commit `40d1886`). Its August log is kept as a test fixture.
 
 ---
 
@@ -442,12 +442,12 @@ The existing `main.py` / `datapipe.py` / `sql_stuff` prototypes are superseded. 
 | App restart | Ingestion resumes; gaps are visible in charts rather than interpolated |
 | MATE3s IP changes | Irrelevant: we listen on all interfaces; source IP is recorded |
 
-Logging uses Python `logging` to rotating files in `~/Library/Logs/SolarMon/`. The old `solar_log.txt` approach is replaced by the `raw_packets` table.
+Logging uses Python `logging` to rotating files in `~/Library/Logs/SolarMon/`. The prototype's text log is replaced by the `raw_packets` table.
 
 ---
 
 ## 10. Testing strategy
-- **Decoder unit tests** for each device type, using (a) the app-note worked examples adapted to the no-checksum UDP form and (b) real packets from `solar_log.txt`, asserting fully decoded values.
+- **Decoder unit tests** for each device type, using (a) the app-note worked examples adapted to the no-checksum UDP form and (b) real packets from the live captures and the prototype's August log, asserting fully decoded values.
 - **Property tests:** random field values within documented ranges round-trip correctly. Random garbage never raises out of `decode_packet`.
 - **Hub tests:** event detection (mode change, error set/clear), FNDC extra-data accumulation including negative values.
 - **DB tests** against a throwaway cluster: migrations apply cleanly, writer batching, spool and replay.

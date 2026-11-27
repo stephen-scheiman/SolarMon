@@ -18,13 +18,13 @@ cd ~/Code/solarmon && python3 -m venv ~/.venvs/solarmon && ~/.venvs/solarmon/bin
 solarmon run --no-db                 # live panel; raw datagrams saved to ~/Library/Application Support/SolarMon/raw/
 solarmon run --no-db --format lines  # one line per packet, plus events
 solarmon run --no-db --format json   # full decoded packets as JSON lines
-solarmon replay FILE [--speed 10]    # replay a .jsonl capture (or the old solar_log.txt); --speed 0 = instant
+solarmon replay FILE [--speed 10]    # replay a .jsonl capture (or a prototype-format log); --speed 0 = instant
 solarmon replay FILE --udp 127.0.0.1:57028   # send a capture over UDP to `solarmon run --port 57028`
 solarmon decode FILE --strict        # decode a capture to JSON lines; exit 1 on any decode error
 solarmon info                        # show paths and settings
 ```
 
-The MATE3s must be set to send its data stream to this Mac on UDP port 57027. Only one program can listen on that port, so stop the old `main.py` / `datapipe.py` first.
+The MATE3s must be set to send its data stream to this Mac on UDP port 57027. Only one program can listen on that port at a time.
 
 Settings: `~/Library/Application Support/SolarMon/config.toml` (`[udp] bind`, `[udp] port`, `stale_after_s`), or the environment variables `SOLARMON_HOME` and `SOLARMON_UDP_PORT`.
 
