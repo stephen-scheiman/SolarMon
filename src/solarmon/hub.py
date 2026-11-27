@@ -1,0 +1,222 @@
+"""Latest system state, FLEXnet DC extra-data accumulation, and event detection."""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta
+
+from .decoder import (
+    BatteryMonitorReading,
+    ChargeControllerReading,
+    InverterReading,
+    Packet,
+    Reading,
+)
+
+
+@dataclass
+class Event:
+    ts: datetime
+    port: int | None
+    kind: str
+    description: str
+    severity: str  # 'info' | 'warning' | 'error'
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d["ts"] = self.ts.isoformat()
+        return d
+
+
+@dataclass
+class DeviceState:
+    port: int
+    device_type: int
+    model: str
+    latest: Reading
+    first_seen: datetime
+    last_seen: datetime
+    online: bool = True
+
+
+@dataclass
+class AccumulatedValue:
+    label: str
+    value: float
+    unit: str
+    updated_at: datetime
+
+
+def device_label(r: Reading) -> str:
+    kinds = {
+        "inverter": "Inverter",
+        "charge_controller": "Charge controller",
+        "battery_monitor": "Battery monitor",
+    }
+    return f"{kinds.get(r.kind, r.model)} (port {r.port:02d})"
+
+
+@dataclass
+class Hub:
+    stale_after: timedelta = timedelta(seconds=10)
+    max_events: int = 500
+
+    devices: dict[int, DeviceState] = field(default_factory=dict)
+    fndc_values: dict[int, dict[str, AccumulatedValue]] = field(default_factory=dict)
+    events: deque[Event] = field(init=False)
+    packets_total: int = 0
+    data_packets: int = 0
+    ignored_packets: int = 0
+    error_count: int = 0
+    last_packet_at: datetime | None = None
+    source_ip: str | None = None
+    mac: str | None = None
+    _recent: deque[datetime] = field(default_factory=lambda: deque(maxlen=30))
+
+    def __post_init__(self) -> None:
+        self.events = deque(maxlen=self.max_events)
+
+    # ------------------------------------------------------------------ ingest
+    def ingest(self, packet: Packet) -> list[Event]:
+        self.packets_total += 1
+        self.error_count += len(packet.errors)
+        if packet.kind != "data":
+            if packet.kind == "mate_log":
+                self.ignored_packets += 1
+            return []
+
+        self.data_packets += 1
+        self.last_packet_at = packet.received_at
+        self.source_ip = packet.source_ip or self.source_ip
+        self.mac = packet.mac or self.mac
+        self._recent.append(packet.received_at)
+
+        new: list[Event] = []
+        for r in packet.readings:
+            new.extend(self._ingest_reading(r))
+        self.events.extend(new)
+        return new
+
+    def _ingest_reading(self, r: Reading) -> list[Event]:
+        now = r.received_at
+        ev: list[Event] = []
+        state = self.devices.get(r.port)
+        prev = None
+        if state is None or state.device_type != r.device_type:
+            ev.append(Event(now, r.port, "device_detected", f"{device_label(r)} detected: {r.model}", "info"))
+            self.devices[r.port] = DeviceState(r.port, r.device_type, r.model, r, now, now)
+        else:
+            prev = state.latest
+            if not state.online:
+                ev.append(Event(now, r.port, "device_online", f"{device_label(r)} reporting again", "info"))
+            state.latest, state.last_seen, state.online = r, now, True
+
+        if isinstance(r, InverterReading):
+            ev += self._inverter_events(prev, r)
+        elif isinstance(r, ChargeControllerReading):
+            ev += self._cc_events(prev, r)
+        elif isinstance(r, BatteryMonitorReading):
+            ev += self._fndc_events(prev, r)
+            if r.extra is not None:
+                self.fndc_values.setdefault(r.port, {})[r.extra.metric] = AccumulatedValue(
+                    r.extra.label, r.extra.value, r.extra.unit, now
+                )
+        return ev
+
+    # ------------------------------------------------------------ event rules
+    @staticmethod
+    def _changed(prev, r, attr, kind, what, severity="info") -> list[Event]:
+        old = getattr(prev, attr) if prev is not None else None
+        new = getattr(r, attr)
+        if prev is None or old == new:
+            return []
+        return [Event(r.received_at, r.port, kind, f"{device_label(r)}: {what} {old} → {new}", severity)]
+
+    @staticmethod
+    def _bits(prev, r, attr, what, set_severity) -> list[Event]:
+        old = set(getattr(prev, attr)) if prev is not None else set()
+        new_list = getattr(r, attr)
+        ev = []
+        for x in new_list:
+            if x not in old:
+                ev.append(Event(r.received_at, r.port, f"{what}_set", f"{device_label(r)}: {what} — {x}", set_severity))
+        for x in sorted(old - set(new_list)):
+            ev.append(Event(r.received_at, r.port, f"{what}_cleared", f"{device_label(r)}: {what} cleared — {x}", "info"))
+        return ev
+
+    def _inverter_events(self, prev, r: InverterReading) -> list[Event]:
+        mode_sev = "error" if r.operating_mode_code >= 90 else "info"
+        return (
+            self._changed(prev, r, "operating_mode", "mode_change", "mode", mode_sev)
+            + self._changed(prev, r, "ac_mode", "ac_mode_change", "AC input")
+            + self._changed(prev, r, "active_ac_input", "ac_input_selected", "selected input")
+            + self._changed(prev, r, "aux_output_on", "aux", "AUX output on")
+            + self._changed(prev, r, "relay_output_on", "relay", "relay output on")
+            + self._bits(prev, r, "errors", "error", "error")
+            + self._bits(prev, r, "warnings", "warning", "warning")
+        )
+
+    def _cc_events(self, prev, r: ChargeControllerReading) -> list[Event]:
+        return (
+            self._changed(prev, r, "charger_mode", "mode_change", "charger mode")
+            + self._changed(prev, r, "aux_active", "aux", f"AUX ({r.aux_mode}) active")
+            + self._bits(prev, r, "errors", "error", "error")
+        )
+
+    def _fndc_events(self, prev, r: BatteryMonitorReading) -> list[Event]:
+        return self._changed(prev, r, "charge_params_met", "charge_params", "charge parameters met") + self._changed(
+            prev, r, "relay_closed", "relay", "relay closed"
+        )
+
+    # ------------------------------------------------------------- staleness
+    def check_stale(self, now: datetime) -> list[Event]:
+        ev = []
+        for s in self.devices.values():
+            if s.online and now - s.last_seen > self.stale_after:
+                s.online = False
+                secs = int((now - s.last_seen).total_seconds())
+                ev.append(Event(now, s.port, "device_offline", f"{device_label(s.latest)}: no data for {secs} s", "warning"))
+        self.events.extend(ev)
+        return ev
+
+    # --------------------------------------------------------------- queries
+    def packet_rate(self) -> float:
+        if len(self._recent) < 2:
+            return 0.0
+        span = (self._recent[-1] - self._recent[0]).total_seconds()
+        return (len(self._recent) - 1) / span if span > 0 else 0.0
+
+    def readings_of(self, cls) -> list:
+        return [s.latest for _, s in sorted(self.devices.items()) if isinstance(s.latest, cls)]
+
+    def snapshot(self, now: datetime) -> dict:
+        """JSON-serialisable view of the current state (feeds the live API in M3)."""
+        return {
+            "now": now.isoformat(),
+            "source_ip": self.source_ip,
+            "mac": self.mac,
+            "last_packet_at": self.last_packet_at.isoformat() if self.last_packet_at else None,
+            "packet_rate": round(self.packet_rate(), 2),
+            "counters": {
+                "packets": self.packets_total,
+                "data": self.data_packets,
+                "ignored": self.ignored_packets,
+                "errors": self.error_count,
+            },
+            "devices": [
+                {
+                    "port": s.port,
+                    "model": s.model,
+                    "online": s.online,
+                    "last_seen": s.last_seen.isoformat(),
+                    "reading": s.latest.to_dict(),
+                }
+                for _, s in sorted(self.devices.items())
+            ],
+            "battery_monitor_values": {
+                port: {k: {**asdict(v), "updated_at": v.updated_at.isoformat()} for k, v in vals.items()}
+                for port, vals in self.fndc_values.items()
+            },
+            "events": [e.to_dict() for e in list(self.events)[-50:]],
+        }
