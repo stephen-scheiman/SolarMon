@@ -227,3 +227,6 @@ __marimo__/
 .venv/
 .idea/
 .vscode/
+.claude/settings.local.json
+.claude/hooks/
+.claude/design-doc-synced.sha256
