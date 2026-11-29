@@ -15,8 +15,10 @@ keep_awake = true     # stop the Mac idle-sleeping while SolarMon runs (a sleepi
 
 # Display names by HUB port
 [devices]
+1 = "Radian GS8048A Inverter"
 2 = "Shop Panels"
 3 = "Post Panels"
+4 = "FLEXnet DC"
 
 # FLEXnet DC shunts: a label, or "unused" to hide it
 [shunts]
