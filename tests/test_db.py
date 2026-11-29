@@ -4,17 +4,12 @@ Skipped automatically if the PostgreSQL server tools aren't installed.
 """
 
 import asyncio
-import shutil
-import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import psycopg
 import pytest
 
 from solarmon.capture import RawDatagram, read_legacy_log
-from solarmon.config import Settings
-from solarmon.db.instance import InstanceError, PgInstance
 from solarmon.db.migrate import current_version, migrate, sync_device_names
 from solarmon.db.writer import DbWriter
 from solarmon.decoder import decode_packet
@@ -28,45 +23,6 @@ LIVE = (
     "<02,3,00,05,03,100,002,06,03,000,02,534,0005,00><03,3,00,24,19,067,011,05,03,000,02,533,0022,00>"
     "<04,4,0221,0002,0002,77,01494,534,047,000,00,08>"
 )
-TABLES = "raw_packets, inverter_readings, charge_controller_readings, battery_monitor_readings, battery_monitor_daily, events, devices"
-
-
-@pytest.fixture(scope="session")
-def instance():
-    try:
-        PgInstance.from_settings(Settings())
-    except InstanceError as e:
-        pytest.skip(str(e))
-    home = Path(tempfile.mkdtemp(prefix="smdb-"))  # short path: Unix socket paths are limited to ~100 chars
-    s = Settings(home=home)
-    inst = PgInstance.from_settings(s)
-    inst.init()
-    with psycopg.connect(**inst.conninfo()) as conn:
-        migrate(conn)
-    yield inst
-    inst.stop()
-    shutil.rmtree(home, ignore_errors=True)
-
-
-@pytest.fixture
-def settings(instance) -> Settings:
-    s = Settings(home=instance.data_dir.parent)
-    s.device_names = {2: "Shop Panels", 3: "Post Panels"}
-    s.shunt_labels = {"A": "Battery", "B": None, "C": None}
-    s.battery_shunt = "A"
-    s.battery_capacity_ah = 440
-    s.has_temperature_sensor = False
-    s.has_grid = False
-    return s
-
-
-@pytest.fixture
-def conn(instance, settings):
-    with psycopg.connect(**instance.conninfo(), autocommit=True) as c:
-        c.execute(f"TRUNCATE {TABLES} CASCADE")
-        settings.spool_file.unlink(missing_ok=True)
-        settings.spool_file.with_name("rejected.jsonl").unlink(missing_ok=True)
-        yield c
 
 
 def now():
@@ -86,7 +42,7 @@ def write(writer: DbWriter, raws: list[RawDatagram], events=()) -> None:
 # --------------------------------------------------------------------- schema
 def test_migrate_is_idempotent(instance, conn):
     assert migrate(conn) == []
-    assert current_version(conn) == 1
+    assert current_version(conn) == 2
 
 
 def test_reference_labels(conn):
@@ -175,6 +131,9 @@ def test_old_data_creates_its_own_partitions(instance, settings, conn):
     write(DbWriter(instance.conninfo(), settings), raws)
     assert conn.execute("SELECT count(*) FROM raw_packets").fetchone()[0] == 121
     assert conn.execute("SELECT to_regclass('raw_packets_p20260808') IS NOT NULL").fetchone()[0]
+    from solarmon.db.rollup import rollup_all
+
+    rollup_all(conn, settings)
     days = conn.execute("SELECT day FROM v_solar_daily WHERE port = 3 ORDER BY day").fetchall()
     assert [d[0].isoformat() for d in days] == ["2026-08-08", "2026-08-09"]
 

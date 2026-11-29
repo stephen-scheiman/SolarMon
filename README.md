@@ -33,11 +33,14 @@ solarmon db status                   # is it running, row counts, size
 solarmon db psql                     # SQL prompt; try: SELECT * FROM v_latest_charge_controllers;
 solarmon db backup                   # pg_dump to ~/Library/Application Support/SolarMon/backups
 solarmon db start | stop | migrate
+solarmon db rollup                   # rebuild 1-minute history, generator runs and daily summaries (add --apply-retention to drop expired days now)
 solarmon replay FILE [--speed 10]    # replay a .jsonl capture (or a prototype-format log); --speed 0 = instant
 solarmon replay FILE --udp 127.0.0.1:57028   # send a capture over UDP to `solarmon run --port 57028`
 solarmon decode FILE --strict        # decode a capture to JSON lines; exit 1 on any decode error
 solarmon info                        # show paths and settings
 ```
+
+The dashboard has four screens: **Live** (power flow), **History** (charts over 1 hour to 90 days, drag to zoom), **Energy** (daily totals, generator runs, a solar heat-map) and **Events** (the full, filterable event log). History, Energy and Events need the database. While `solarmon run` is running it rolls 1-second data up into 1-minute history every minute and, after 30 days (`[storage] full_detail_days`), drops the 1-second detail once that day's summary is complete.
 
 Raw datagrams are also saved to `~/Library/Application Support/SolarMon/raw/`. If the database is unreachable, readings are spooled to `spool/pending.jsonl` there and written once it's back.
 

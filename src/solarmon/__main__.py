@@ -33,6 +33,7 @@ class Pipeline:
     def __init__(self, hub: Hub, renderer: Renderer, recorder: RawRecorder | None, writer=None):
         self.hub, self.renderer, self.recorder, self.writer = hub, renderer, recorder, writer
         self.live = None  # web.view.LiveState when the dashboard is on
+        self.rollup = None  # db.rollup.RollupJob when the database is on
         self.status_prefix: str | None = None
 
     def handle(self, raw: RawDatagram) -> None:
@@ -81,7 +82,7 @@ async def _run(s: Settings, args) -> int:
             return 1
         raise
     pipe = _make_pipeline(s, args.format, record=not args.no_record)
-    writer_task = None
+    writer_task = rollup_task = None
     if not args.no_db:
         from .db.writer import DbWriter
 
@@ -91,6 +92,10 @@ async def _run(s: Settings, args) -> int:
 
         try_seed_hub(pipe.hub, inst.conninfo())
         writer_task = asyncio.create_task(pipe.writer.run())
+        from .db.rollup import RollupJob
+
+        pipe.rollup = RollupJob(inst.conninfo(), s)
+        rollup_task = asyncio.create_task(pipe.rollup.run())
     web_server = web_task = None
     if not args.no_web:
         try:
@@ -136,6 +141,8 @@ async def _run(s: Settings, args) -> int:
                 await asyncio.wait_for(web_task, timeout=5)
             except (asyncio.TimeoutError, asyncio.CancelledError):
                 web_task.cancel()
+        if rollup_task:
+            rollup_task.cancel()
         if writer_task:
             writer_task.cancel()
             await pipe.writer.close()  # final flush (spools if the database is down)
@@ -168,7 +175,8 @@ def _start_web(pipe: Pipeline, s: Settings, port: int):
         except Exception:
             pass  # sparklines just start empty
     pipe.live = LiveState(hub=pipe.hub, settings=s, trends=trends, writer=pipe.writer)
-    server = make_server(create_app(pipe.live), s.web_bind, port)
+    db = pipe.writer.conninfo if pipe.writer else None
+    server = make_server(create_app(pipe.live, db=db), s.web_bind, port)
     task = asyncio.create_task(server.serve(sockets=[sock]))
     host = "localhost" if s.web_bind in ("127.0.0.1", "0.0.0.0") else s.web_bind
     return server, task, f"http://{host}:{port}"
@@ -247,6 +255,21 @@ def cmd_db(s: Settings, args) -> int:
             print(f"backup written to {out} ({out.stat().st_size / 1e6:.1f} MB)")
         elif action == "status":
             return _db_status(inst)
+        elif action == "rollup":
+            from .db.rollup import apply_retention, rollup_all
+
+            inst.start()
+            with psycopg.connect(**inst.conninfo()) as conn:
+                r = rollup_all(conn, s)
+                print(f"1-minute rows written: {r['minute_rows']:,} · generator runs: {r['generator_runs']} · "
+                      f"days summarised: {r['days']}")
+                today = conn.execute("SELECT current_date").fetchone()[0]
+                expired = apply_retention(conn, s, today, dry_run=not args.apply_retention)
+                if expired and args.apply_retention:
+                    print(f"dropped {len(expired)} expired partitions (older than {s.full_detail_days} days)")
+                elif expired:
+                    print(f"{len(expired)} partitions are older than {s.full_detail_days} days; "
+                          "`solarmon run` drops them hourly (or pass --apply-retention)")
     except InstanceError as e:
         print(e, file=sys.stderr)
         return 1
@@ -276,9 +299,13 @@ def _db_status(inst) -> int:
             ("charge_controller_readings", "ts"),
             ("battery_monitor_readings", "ts"),
             ("events", "ts"),
+            ("inverter_1min", "minute"),
+            ("daily_summary", "day"),
+            ("generator_runs", "started_at"),
         ):
             n, first, last = conn.execute(f"SELECT count(*), min({col}), max({col}) FROM {table}").fetchone()
-            span = f"  {first:%Y-%m-%d %H:%M} → {last:%Y-%m-%d %H:%M:%S}" if n else ""
+            fmt = (lambda v: f"{v:%Y-%m-%d %H:%M}") if hasattr(first, "hour") else str
+            span = f"  {fmt(first)} → {fmt(last)}" if n else ""
             print(f"  {table:<28} {n:>10,} rows{span}")
         parts = conn.execute(
             "SELECT count(*) FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent WHERE p.relname = 'raw_packets'"
@@ -407,10 +434,13 @@ def main(argv: list[str] | None = None) -> int:
     db = sub.add_parser("db", help="manage SolarMon's own PostgreSQL database")
     db.add_argument(
         "action",
-        choices=["init", "start", "stop", "status", "migrate", "psql", "backup"],
+        choices=["init", "start", "stop", "status", "migrate", "psql", "backup", "rollup"],
         help="init: create it · start/stop · status · migrate: apply schema updates · "
-        "psql: open a SQL prompt · backup: pg_dump to the backups folder",
+        "psql: open a SQL prompt · backup: pg_dump to the backups folder · "
+        "rollup: rebuild 1-minute history, generator runs and daily summaries",
     )
+    db.add_argument("--apply-retention", action="store_true",
+                    help="rollup: also drop 1-second data older than full_detail_days now")
     db.add_argument("--out", help="backup: folder to write to (default: <home>/backups)")
     db.set_defaults(fn=cmd_db)
 

@@ -8,21 +8,24 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+import psycopg
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from . import history as H
 from .view import LiveState, build_view
 
 STATIC = Path(__file__).parent / "static"
 NO_CACHE = {"Cache-Control": "no-cache"}
 
 
-def create_app(live: LiveState, tick_s: float = 1.0) -> FastAPI:
+def create_app(live: LiveState, tick_s: float = 1.0, db: dict | None = None) -> FastAPI:
+    """`db` is the database connection info for the history screens (None: live view only)."""
     app = FastAPI(title="SolarMon", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
@@ -44,6 +47,52 @@ def create_app(live: LiveState, tick_s: float = 1.0) -> FastAPI:
     @app.get("/api/live")
     async def live_snapshot() -> dict:
         return build_view(live, now(), include_trends=True)
+
+    def need_db() -> dict:
+        if db is None:
+            raise HTTPException(503, "history needs the database (solarmon is running with --no-db)")
+        return db
+
+    def parse_time(s: str) -> datetime:
+        try:
+            v = datetime.fromisoformat(s)
+        except ValueError:
+            raise HTTPException(400, f"bad time: {s!r}") from None
+        return v if v.tzinfo else v.astimezone()
+
+    @app.get("/api/history")
+    async def api_history(range: str = "24h", start: str | None = Query(None, alias="from"),
+                          end: str | None = Query(None, alias="to")) -> dict:
+        conninfo = need_db()
+        if start:
+            t0, t1 = parse_time(start), parse_time(end) if end else now()
+        else:
+            if range not in H.RANGES:
+                raise HTTPException(400, f"range must be one of {', '.join(H.RANGES)}")
+            t1 = now()
+            t0 = t1 - timedelta(seconds=H.RANGES[range])
+        if not t0 < t1 or (t1 - t0).days > 400:
+            raise HTTPException(400, "range must be positive and at most 400 days")
+        try:
+            return await H.history(conninfo, live.settings, t0, t1)
+        except psycopg.Error as e:
+            raise HTTPException(503, f"database unavailable: {e}") from None
+
+    @app.get("/api/energy")
+    async def api_energy(days: int = Query(30, ge=1, le=400)) -> dict:
+        try:
+            return await H.energy(need_db(), days)
+        except psycopg.Error as e:
+            raise HTTPException(503, f"database unavailable: {e}") from None
+
+    @app.get("/api/events")
+    async def api_events(limit: int = Query(100, ge=1, le=500), before_id: int | None = None,
+                         group: str | None = None, severity: str | None = None, port: int | None = None,
+                         q: str | None = None) -> dict:
+        try:
+            return await H.events(need_db(), limit, before_id, group, severity, port, q)
+        except psycopg.Error as e:
+            raise HTTPException(503, f"database unavailable: {e}") from None
 
     @app.websocket("/ws/live")
     async def live_socket(ws: WebSocket) -> None:
