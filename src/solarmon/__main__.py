@@ -106,6 +106,15 @@ async def _run(s: Settings, args) -> int:
         print(f"Listening on UDP {s.udp_bind}:{args.port or s.udp_port}{where}{db}", file=sys.stderr)
         if pipe.status_prefix:
             print(pipe.status_prefix, file=sys.stderr)
+    awake = None
+    if s.keep_awake:
+        from .power import KeepAwake
+
+        awake = KeepAwake()
+        if not awake.start():
+            print(f"Can't keep the Mac awake: {awake.error}", file=sys.stderr)
+        elif pipe.renderer.fmt != "panel":
+            print("Keeping the Mac awake while running (display can still sleep)", file=sys.stderr)
     tick = asyncio.create_task(pipe.ticker())
     # SIGTERM (launchd, `kill`, `timeout`) should shut down as cleanly as Ctrl-C, so the
     # last batch is written rather than lost.
@@ -132,6 +141,8 @@ async def _run(s: Settings, args) -> int:
             await pipe.writer.close()  # final flush (spools if the database is down)
         if pipe.recorder:
             pipe.recorder.close()
+        if awake is not None:
+            awake.stop()
 
 
 def _start_web(pipe: Pipeline, s: Settings, port: int):

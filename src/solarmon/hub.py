@@ -64,6 +64,17 @@ def device_label(r: Reading, names: dict[int, str] | None = None) -> str:
     return f"{kind} (port {r.port:02d})"
 
 
+def format_duration(d: timedelta) -> str:
+    s = round(d.total_seconds())
+    if s < 60:
+        return f"{s} s"
+    if s < 3600:
+        m, s = divmod(s, 60)
+        return f"{m} min {s} s" if s else f"{m} min"
+    h, m = divmod(s // 60, 60)
+    return f"{h} h {m} min" if m else f"{h} h"
+
+
 @dataclass
 class Hub:
     stale_after: timedelta = timedelta(seconds=10)
@@ -85,6 +96,13 @@ class Hub:
     source_ip: str | None = None
     mac: str | None = None
     _recent: deque[datetime] = field(default_factory=lambda: deque(maxlen=30))
+    # Whole-stream pauses (every device silent at once) are logged as one event, not one
+    # offline + one online event per device. A pause longer than this also gets a
+    # "stopped" event while it is still going on.
+    long_pause: timedelta = timedelta(seconds=60)
+    _paused_ports: set[int] = field(default_factory=set)  # marked offline by a stream pause
+    _stop_reported: bool = False
+    _resumed_at: datetime | None = None
 
     def __post_init__(self) -> None:
         self.events = deque(maxlen=self.max_events)
@@ -99,12 +117,12 @@ class Hub:
             return []
 
         self.data_packets += 1
+        new: list[Event] = self._stream_resumed(packet.received_at)
         self.last_packet_at = packet.received_at
         self.source_ip = packet.source_ip or self.source_ip
         self.mac = packet.mac or self.mac
         self._recent.append(packet.received_at)
 
-        new: list[Event] = []
         for r in packet.readings:
             new.extend(self._ingest_reading(r))
         self.events.extend(new)
@@ -122,7 +140,9 @@ class Hub:
             self.devices[r.port] = DeviceState(r.port, r.device_type, r.model, r, now, now)
         else:
             prev = state.latest
-            if not state.online:
+            if r.port in self._paused_ports:
+                self._paused_ports.discard(r.port)  # covered by the stream-pause event
+            elif not state.online:
                 ev.append(Event(now, r.port, "device_online", f"{self._label(r)} reporting again", "info"))
             state.latest, state.last_seen, state.online = r, now, True
 
@@ -193,13 +213,41 @@ class Hub:
     # ------------------------------------------------------------- staleness
     def check_stale(self, now: datetime) -> list[Event]:
         ev = []
+        silent = self.last_packet_at is not None and now - self.last_packet_at > self.stale_after
         for s in self.devices.values():
             if s.online and now - s.last_seen > self.stale_after:
                 s.online = False
+                if silent:
+                    self._paused_ports.add(s.port)  # reported once, as a stream pause
+                else:
+                    secs = int((now - s.last_seen).total_seconds())
+                    ev.append(Event(now, s.port, "device_offline", f"{self._label(s.latest)}: no data for {secs} s", "warning"))
+        if silent and not self._stop_reported and now - self.last_packet_at >= self.long_pause:
+            self._stop_reported = True
+            ev.append(Event(now, None, "stream_stopped",
+                            f"Data stream stopped: no data from any device for {format_duration(now - self.last_packet_at)}",
+                            "warning"))
+        # A device that was in a stream pause but didn't come back with the others
+        if not silent and self._paused_ports and self._resumed_at and now - self._resumed_at > self.stale_after:
+            for port in sorted(self._paused_ports):
+                s = self.devices[port]
                 secs = int((now - s.last_seen).total_seconds())
-                ev.append(Event(now, s.port, "device_offline", f"{self._label(s.latest)}: no data for {secs} s", "warning"))
+                ev.append(Event(now, port, "device_offline", f"{self._label(s.latest)}: no data for {secs} s", "warning"))
+            self._paused_ports.clear()
         self.events.extend(ev)
         return ev
+
+    def _stream_resumed(self, at: datetime) -> list[Event]:
+        """One event for a gap in the whole stream, logged when data comes back. Also catches gaps
+        the stale check never saw (e.g. the Mac was asleep, so nothing ran during the gap)."""
+        if self.last_packet_at is None or at - self.last_packet_at <= self.stale_after:
+            return []
+        gap = format_duration(at - self.last_packet_at)
+        self._resumed_at = at
+        if self._stop_reported:
+            self._stop_reported = False
+            return [Event(at, None, "stream_resumed", f"Data stream resumed after {gap}", "info")]
+        return [Event(at, None, "stream_paused", f"Data stream paused for {gap} (no data from any device)", "warning")]
 
     def _label(self, r: Reading) -> str:
         return device_label(r, self.names)

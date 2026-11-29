@@ -89,3 +89,55 @@ def test_ignored_and_rate_and_snapshot():
     snap = hub.snapshot(T0 + timedelta(seconds=5))
     assert [d["port"] for d in snap["devices"]] == [1, 2, 4]
     assert snap["battery_monitor_values"][4]["todays_net_input_ah"]["value"] == 100
+
+
+def stale_ticks(hub, start, end):
+    """Run the once-a-second stale check like the app's ticker does."""
+    ev = []
+    t = start
+    while t <= end:
+        ev += hub.check_stale(T0 + timedelta(seconds=t))
+        t += 1
+    return ev
+
+
+def test_short_stream_pause_is_one_event():
+    hub = Hub(stale_after=timedelta(seconds=10))
+    hub.ingest(pkt(0))
+    assert stale_ticks(hub, 1, 19) == []  # no per-device offline events
+    assert all(not d.online for d in hub.devices.values())
+    ev = hub.ingest(pkt(20))
+    assert [(e.kind, e.port, e.description) for e in ev] == [
+        ("stream_paused", None, "Data stream paused for 20 s (no data from any device)")
+    ]
+    assert all(d.online for d in hub.devices.values())
+
+
+def test_long_stream_outage_reports_stop_then_resume():
+    hub = Hub(stale_after=timedelta(seconds=10))
+    hub.ingest(pkt(0))
+    ev = stale_ticks(hub, 1, 300)
+    assert [(e.kind, e.description) for e in ev] == [
+        ("stream_stopped", "Data stream stopped: no data from any device for 1 min")
+    ]
+    ev = hub.ingest(pkt(725))
+    assert [(e.kind, e.description) for e in ev] == [("stream_resumed", "Data stream resumed after 12 min 5 s")]
+
+
+def test_gap_seen_only_on_resume_still_logged():
+    # Mac asleep: the stale check never ran during the gap
+    hub = Hub(stale_after=timedelta(seconds=10))
+    hub.ingest(pkt(0))
+    assert kinds(hub.ingest(pkt(900))) == ["stream_paused"]
+
+
+def test_device_missing_after_stream_resumes_gets_its_own_event():
+    hub = Hub(stale_after=timedelta(seconds=10))
+    hub.ingest(pkt(0))
+    stale_ticks(hub, 1, 19)
+    hub.ingest(pkt(20, with_cc=False))  # the charge controller doesn't come back
+    ev = []
+    for t in range(21, 33):
+        hub.ingest(pkt(t, with_cc=False))
+        ev += hub.check_stale(T0 + timedelta(seconds=t))
+    assert [(e.kind, e.port) for e in ev] == [("device_offline", 2)]

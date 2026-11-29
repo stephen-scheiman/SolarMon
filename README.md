@@ -41,6 +41,8 @@ solarmon info                        # show paths and settings
 
 Raw datagrams are also saved to `~/Library/Application Support/SolarMon/raw/`. If the database is unreachable, readings are spooled to `spool/pending.jsonl` there and written once it's back.
 
+While `solarmon run` is running it keeps the Mac from idle-sleeping (a sleeping Mac misses the stream); the display can still turn off. Turn this off with `keep_awake = false` under `[system]`. A laptop still sleeps if its lid is closed.
+
 The MATE3s must be set to send its data stream to this Mac on UDP port 57027. Only one program can listen on that port at a time.
 
 Settings: `~/Library/Application Support/SolarMon/config.toml`. See [config.example.toml](config.example.toml) for every option. The environment variables `SOLARMON_HOME` and `SOLARMON_UDP_PORT` override it.

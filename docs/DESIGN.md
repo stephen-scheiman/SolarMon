@@ -274,7 +274,7 @@ Why the browser rather than a native Python GUI: animated SVG power-flow diagram
 - Any active error or warning turns its node's border red or amber and shows the decoded text on the card.
 - Sparklines on each card show the last 15 minutes.
 - A connection indicator shows packet age; the screen visibly goes "stale" if packets stop (server side, after `stale_after_s`) or if the page loses its connection to solarmon (client side, after 5 s); the page reconnects by itself.
-- **As built (M3, revised 2026-11-29):** the layout follows the wiring: the charge controllers feed the Radian GS8084A, not the battery directly, so the inverter is the hub. Controllers are on the left with lines into the inverter; the inverter is in the middle with the battery below it; generator and loads are on the right. The inverter↔battery line is the battery shunt's measured power (it runs toward the battery while charging and away from it while discharging). The battery card shows the state of charge as a battery cell with a waterline. A recent-events list (newest 50) and a "Battery today" card sit below. On a narrow window the cards stack and the lines are hidden. Recent events (24 h) and today's battery values are loaded from the database at start-up, so a restart doesn't start blank.
+- **As built (M3, revised 2026-11-29):** the layout follows the wiring: the charge controllers feed the Radian GS8048A, not the battery directly, so the inverter is the hub. Controllers are on the left with lines into the inverter; the inverter is in the middle with the battery below it; generator and loads are on the right. The inverter↔battery line is the battery shunt's measured power (it runs toward the battery while charging and away from it while discharging). The battery card shows the state of charge as a battery cell with a waterline. A recent-events list (newest 50) and a "Battery today" card sit below. On a narrow window the cards stack and the lines are hidden. Recent events (24 h) and today's battery values are loaded from the database at start-up, so a restart doesn't start blank.
 
 **2. History**
 - Time-range picker (1 h, 24 h, 7 d, 30 d, custom).
@@ -363,10 +363,12 @@ The early prototype (`main.py`, `datapipe.py`, `sql_stuff`, `solar_log.txt`) was
 | Malformed or unknown record | Logged, kept in `raw_packets` with status `error`; the rest of the datagram is still decoded |
 | Out-of-range value (e.g. SOC > 100) | Stored as NULL with a decode warning |
 | Postgres down | Writer spools to a local JSONL file and replays it on reconnect; the live UI keeps working |
-| No packets for 10 s | Hub marks devices stale, UI shows "No data", an event is recorded |
+| No packets for 10 s | Hub marks devices stale and the UI shows "No data". A pause of the whole stream (every device silent at once) is logged as **one** event when data returns ("Data stream paused for 20 s"), not an offline and an online event per device. A pause over 60 s also logs "Data stream stopped" at the 60 s mark and "Data stream resumed after …" when it ends. The MATE3s itself pauses for 5–35 s a couple of times an hour (it also skips its OPTICS uploads then), so these are expected. |
+| One device goes quiet while others report | `device_offline` event for that device, `device_online` when it returns |
 | Device disappears from the stream | `device_offline` event; it reappears automatically |
 | App restart | Ingestion resumes; gaps are visible in charts rather than interpolated |
 | MATE3s IP changes | Irrelevant: we listen on all interfaces; source IP is recorded |
+| Mac goes to sleep | A sleeping Mac doesn't receive the stream. Before 2026-11-29 the Mac idle-slept after a minute and only woke for ~30 s every ~15 min overnight (Power Nap), so only ~25% of seconds were captured; every gap matched a sleep in `pmset -g log`. `solarmon run` now holds a "prevent idle system sleep" assertion through `/usr/bin/caffeinate -i -w <pid>` for as long as it runs (`[system] keep_awake`, default on). The display can still sleep; closing a laptop's lid still sleeps the Mac. |
 
 Logs go to `~/Library/Application Support/SolarMon/logs/` (the PostgreSQL server log is there from M2; app logging to a rotating file arrives with the launchd service in M5). The prototype's text log is replaced by the `raw_packets` table.
 

@@ -32,6 +32,7 @@ class Settings:
     has_temperature_sensor: bool = True  # False: ignore the FNDC's battery temperature
     has_grid: bool = True  # False: off-grid; the only AC source is a generator
     generator_auto_start_relay: bool = False  # True: the Radian's relay output starts the generator (AGS)
+    keep_awake: bool = True  # macOS: stop the Mac idle-sleeping while `solarmon run` is running
     # Storage
     full_detail_days: int = 30
     db_port: int = 5433  # names the Unix socket; TCP is off
@@ -97,6 +98,7 @@ def apply_config(s: Settings, data: dict) -> Settings:
     s.has_temperature_sensor = bool(battery.get("temperature_sensor", s.has_temperature_sensor))
 
     s.has_grid = bool(data.get("system", {}).get("grid", s.has_grid))
+    s.keep_awake = bool(data.get("system", {}).get("keep_awake", s.keep_awake))
     s.generator_auto_start_relay = bool(
         data.get("system", {}).get("generator_auto_start_relay", s.generator_auto_start_relay)
     )
