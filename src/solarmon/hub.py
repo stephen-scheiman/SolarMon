@@ -195,8 +195,18 @@ class Hub:
         if prev is None or prev.relay_output_on == r.relay_output_on:
             return []
         what = "generator auto start requested" if r.relay_output_on else "generator auto start released (stop)"
+        what += f" ({self._battery_context(r)})"
         return [Event(r.received_at, r.port, "generator_start" if r.relay_output_on else "generator_stop",
                       f"{self._label(r)}: {what}", "info")]
+
+    def _battery_context(self, inv: InverterReading) -> str:
+        """Battery voltage and SOC at the moment of an event: what usually explains an AGS start/stop.
+        Uses the battery monitor when there is one (it has SOC and a more precise voltage)."""
+        bm = next((d.latest for d in self.devices.values() if isinstance(d.latest, BatteryMonitorReading)), None)
+        if bm is not None:
+            soc = f", {bm.state_of_charge_pct}%" if bm.state_of_charge_pct is not None else ""
+            return f"battery {bm.battery_voltage_v:.1f} V{soc}"
+        return f"battery {inv.battery_voltage_v:.1f} V"
 
     def _cc_events(self, prev, r: ChargeControllerReading) -> list[Event]:
         return (

@@ -174,7 +174,10 @@ def test_generator_start_events():
     hub = Hub(generator_relay=True)
     hub.ingest(decode_packet(LIVE, T0))
     ev = hub.ingest(decode_packet(STARTING, T0 + timedelta(seconds=1)))
-    assert [(e.kind, e.description.split(": ")[1]) for e in ev] == [("generator_start", "generator auto start requested")]
+    # LIVE's battery monitor (53.4 V, 47%) was the last battery reading before the start
+    assert [(e.kind, e.description.split(": ")[1]) for e in ev] == [
+        ("generator_start", "generator auto start requested (battery 53.4 V, 47%)")
+    ]
     ev = hub.ingest(decode_packet(LIVE, T0 + timedelta(seconds=2)))
     assert [e.kind for e in ev] == ["generator_stop"]
 
@@ -197,3 +200,10 @@ def test_inverter_legs_show_input_side(settings):
     legs = build_view(live_state(settings, GEN), T0)["inverter"]["legs"]
     assert [(l["input_v"], l["buy_current_a"], l["charger_current_a"]) for l in legs] == [(240, 8, 5), (241, 8, 5)]
     assert [l["input_v"] for l in build_view(live_state(settings, LIVE), T0)["inverter"]["legs"]] == [0, 0]
+
+
+def test_generator_start_without_battery_monitor_uses_inverter_voltage():
+    hub = Hub(generator_relay=True)
+    hub.ingest(decode_packet(LIVE.split("<02")[0], T0))  # inverter only
+    ev = hub.ingest(decode_packet(STARTING, T0 + timedelta(seconds=1)))
+    assert ev[0].description.endswith("generator auto start requested (battery 52.8 V)")
