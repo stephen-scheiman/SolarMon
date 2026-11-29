@@ -25,7 +25,7 @@ def settings() -> Settings:
 
 
 def test_example_config(settings):
-    assert settings.device_names == {2: "Shop Panels", 3: "Post Panels"}
+    assert settings.device_names == {1: "Radian GS8048A Inverter", 2: "Shop Panels", 3: "Post Panels", 4: "FLEXnet DC"}
     assert settings.shunt_labels == {"A": "Battery", "B": None, "C": None}
     assert settings.battery_shunt == "A"
     assert settings.battery_capacity_ah == 440
@@ -92,7 +92,7 @@ def test_hub_events_use_names(settings):
     descs = [e.description for e in ev]
     assert "Shop Panels (charge controller, port 02) detected: Charge controller" in descs
     assert "Post Panels (charge controller, port 03) detected: Charge controller" in descs
-    assert "Inverter (port 01) detected: Radian inverter" in descs
+    assert "Radian GS8048A Inverter (inverter, port 01) detected: Radian inverter" in descs
 
 
 def test_panel_and_line_use_settings(settings):
