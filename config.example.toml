@@ -44,3 +44,12 @@ full_detail_days = 30 # 1-second data kept this long; 1-minute rollups kept inde
 [web]
 bind = "127.0.0.1"    # this Mac only
 port = 8080
+
+# Read-only Modbus/TCP polling of the MATE3s (SunSpec) for what the UDP stream lacks:
+# generator (AC input) frequency and voltage, and the Radian's power-module temperatures.
+# Turn Modbus on in the MATE3s first. SolarMon only reads; it never writes settings.
+[modbus]
+enabled = true
+host = "192.168.68.101"   # the MATE3s (leave out to use the address the UDP stream comes from)
+# port = 502
+# interval_s = 5

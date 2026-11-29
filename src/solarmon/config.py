@@ -42,6 +42,12 @@ class Settings:
     # Dashboard
     web_bind: str = "127.0.0.1"  # this Mac only; mobile access is a later iteration
     web_port: int = 8080
+    # Modbus/TCP (read-only) for values the UDP stream lacks: generator frequency, inverter temperatures
+    modbus_enabled: bool = False
+    modbus_host: str | None = None  # None: the address the UDP stream comes from
+    modbus_port: int = 502
+    modbus_unit: int = 1
+    modbus_interval_s: float = 5.0
 
     @property
     def raw_dir(self) -> Path:
@@ -115,6 +121,13 @@ def apply_config(s: Settings, data: dict) -> Settings:
     web = data.get("web", {})
     s.web_bind = str(web.get("bind", s.web_bind))
     s.web_port = int(web.get("port", s.web_port))
+
+    mb = data.get("modbus", {})
+    s.modbus_enabled = bool(mb.get("enabled", s.modbus_enabled))
+    s.modbus_host = str(mb["host"]) if mb.get("host") else s.modbus_host
+    s.modbus_port = int(mb.get("port", s.modbus_port))
+    s.modbus_unit = int(mb.get("unit", s.modbus_unit))
+    s.modbus_interval_s = float(mb.get("interval_s", s.modbus_interval_s))
     return s
 
 

@@ -62,6 +62,11 @@ _DETAIL = {
                  + coalesce(l2_buy_current_a * coalesce(nullif(l2_gen_input_v, 0), nullif(l2_grid_input_v, 0), l2_output_v), 0)),
                mode() WITHIN GROUP (ORDER BY operating_mode)
         FROM inverter_readings WHERE ts >= %(from)s AND ts < %(to)s GROUP BY 1""",
+    "mb": """
+        SELECT date_bin(%(step)s, ts, %(origin)s::timestamptz) b,
+               avg(ac_input_hz) FILTER (WHERE ac_input_hz > 0),
+               max(l_transformer_c), max(r_transformer_c), max(greatest(l_fet_c, r_fet_c))
+        FROM inverter_modbus_readings WHERE ts >= %(from)s AND ts < %(to)s GROUP BY 1""",
 }
 _MINUTE = {
     "cc": """
@@ -80,6 +85,11 @@ _MINUTE = {
                sum(l2_load_power_w * samples)::float / sum(samples), sum(gen_power_w * samples)::float / sum(samples),
                mode() WITHIN GROUP (ORDER BY operating_mode)
         FROM inverter_1min WHERE minute >= %(from)s AND minute < %(to)s GROUP BY 1""",
+    "mb": """
+        SELECT date_bin(%(step)s, minute, %(origin)s::timestamptz) b,
+               avg(ac_input_hz), max(l_transformer_max_c), max(r_transformer_max_c),
+               max(greatest(l_fet_max_c, r_fet_max_c))
+        FROM inverter_modbus_1min WHERE minute >= %(from)s AND minute < %(to)s GROUP BY 1""",
 }
 
 
@@ -111,6 +121,7 @@ async def history(conninfo: dict, settings: Settings, start: datetime, end: date
         cc = await (await conn.execute(queries["cc"], p)).fetchall()
         bm = await (await conn.execute(queries["bm"], p)).fetchall()
         inv = await (await conn.execute(queries["inv"], p)).fetchall()
+        mb = await (await conn.execute(queries["mb"], p)).fetchall()
         names = dict(await (await conn.execute(
             "SELECT port, coalesce(name, model) FROM devices WHERE device_type = 3 ORDER BY port")).fetchall())
         runs = await (await conn.execute(
@@ -157,6 +168,12 @@ async def history(conninfo: dict, settings: Settings, start: datetime, end: date
         if i is not None:
             load[i], l1[i], l2[i], gen[i], inv_mode[i] = _num(lw), _num(a), _num(b2), _num(g), m
 
+    hz, lx, rx, fet = blank(), blank(), blank(), blank()
+    for b, f, a, b2, c in mb:
+        i = index.get(round(b.timestamp()))
+        if i is not None:
+            hz[i], lx[i], rx[i], fet[i] = _num(f, 2), _num(a), _num(b2), _num(c)
+
     no_data = [solar[i] is None and soc[i] is None and load[i] is None for i in range(n)]
     gaps = [[a, b] for a, b, _ in _bands(times, ["gap" if g else None for g in no_data], step)]
     now = datetime.now(timezone.utc)
@@ -169,6 +186,7 @@ async def history(conninfo: dict, settings: Settings, start: datetime, end: date
             "pv_w": {str(p_): v for p_, v in pv.items()}, "solar_w": solar, "charge_w": charge,
             "soc": soc, "battery_v": bv, "battery_a": ba, "battery_w": bw,
             "load_w": load, "l1_load_w": l1, "l2_load_w": l2, "gen_w": gen,
+            "gen_hz": hz, "l_transformer_c": lx, "r_transformer_c": rx, "fet_max_c": fet,
         },
         "bands": {
             "charger": {str(p_): _bands(times, m, step) for p_, m in modes.items()},

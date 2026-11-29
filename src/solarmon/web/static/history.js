@@ -385,6 +385,18 @@ function buildHistoryCharts() {
     ] }),
   ];
   if (hasGen) H.charts.push(lineChart(box, { title: "Generator", fmt: W, tick: WT, min: 0, series: [{ name: "Generator", values: s.gen_w, color: COLORS.gen, width: 2, area: true }] }));
+  if (s.gen_hz.some((v) => v !== null)) {
+    H.charts.push(lineChart(box, { title: "Generator frequency", fmt: (v) => `${v.toFixed(1)} Hz`, tick: (v) => `${v.toFixed(1)} Hz`, minSpan: 1,
+      series: [{ name: "Frequency", values: s.gen_hz, color: COLORS.gen, width: 2 }] }));
+  }
+  if (s.l_transformer_c.some((v) => v !== null)) {
+    const F = (arr) => arr.map(toF);
+    H.charts.push(lineChart(box, { title: "Inverter temperatures", fmt: (v) => `${Math.round(v)} °F`, tick: (v) => `${v} °F`, minSpan: 10, series: [
+      { name: "Left transformer", values: F(s.l_transformer_c), color: COLORS.danger, width: 1.8 },
+      { name: "Right transformer", values: F(s.r_transformer_c), color: COLORS.warn, width: 1.8 },
+      { name: "Hottest FET", values: F(s.fet_max_c), color: COLORS.muted, width: 1.2 },
+    ] }));
+  }
   const rows = d.controllers.map((c) => ({ name: c.name, bands: d.bands.charger[String(c.port)] || [] }));
   rows.push({ name: "Inverter", bands: d.bands.inverter });
   rows.push({ name: "Generator", bands: d.bands.generator.map(([a, b, k]) => [a, b, k === "auto" ? "Auto start" : "Manual start"]),

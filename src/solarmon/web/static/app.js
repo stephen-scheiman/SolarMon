@@ -40,6 +40,14 @@ function signed(n, digits = 1) {
 function localTime(iso) {
   return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
+// Temperatures are stored in °C (as the MATE3s reports them) and shown in °F
+function toF(c) {
+  return c === null || c === undefined ? null : (c * 9) / 5 + 32;
+}
+function fahrenheit(c) {
+  const f = toF(c);
+  return f === null ? "–" : String(Math.round(f));
+}
 function setText(el, text) {
   if (el && el.textContent !== text) el.textContent = text;
 }
@@ -304,6 +312,8 @@ function renderInverter(inv) {
   const flags = [`Battery ${num(inv.battery_voltage_v, 1)} V`, `AUX ${inv.aux_on ? "on" : "off"}`];
   if (inv.relay_on !== null) flags.push(`relay ${inv.relay_on ? "on" : "off"}`);
   flags.push(`${inv.nominal_vac} Vac`);
+  // Power-module temperatures (from Modbus): transformer is the one that matters most
+  if (inv.temps) flags.push(`Modules ${fahrenheit(inv.temps.left.transformer_c)} / ${fahrenheit(inv.temps.right.transformer_c)} °F`);
   setText($("inv-flags"), flags.join(" · "));
   setAlerts($("inv-alerts"), inv.errors, inv.warnings);
   card.classList.toggle("offline", !inv.online);
@@ -318,8 +328,9 @@ function renderGenerator(g) {
   setBig($("gen-w"), $("gen-w-unit"), g.running ? g.power_w : 0);
   const how = g.start === "auto" ? "Auto start" : g.start === "manual" ? "Manual start" : null;
   let sub;
-  if (g.running) sub = `Output ${g.input_v} V · charging ${num(g.charging_a, 0)} A`;
-  else if (g.available) sub = `Output ${g.input_v} V, not accepted yet (${g.ac_mode})`;
+  const hz = g.frequency_hz ? ` · ${num(g.frequency_hz, 1)} Hz` : "";
+  if (g.running) sub = `Output ${g.input_v} V${hz} · charging ${num(g.charging_a, 0)} A`;
+  else if (g.available) sub = `Output ${g.input_v} V${hz}, not accepted yet (${g.ac_mode})`;
   else if (g.start_requested) sub = "Auto start requested, waiting for AC";
   else sub = "No generator output";
   if (how && (g.running || g.available)) sub = `${how} · ${sub}`;
@@ -405,7 +416,14 @@ function renderFooter(s) {
   const span = document.createElement("span");
   span.textContent = dbText;
   if (s.db && !s.db.ok) span.className = "db-bad";
-  footer.replaceChildren(parts.join(" · ") + " · ", span);
+  const nodes = [parts.join(" · ") + " · ", span];
+  if (s.modbus) {
+    const m = document.createElement("span");
+    m.textContent = s.modbus.text;
+    if (!s.modbus.ok) m.className = "db-bad";
+    nodes.push(" · ", m);
+  }
+  footer.replaceChildren(...nodes);
 }
 
 // --------------------------------------------------------------- sparkline

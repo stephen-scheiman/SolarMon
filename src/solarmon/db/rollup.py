@@ -26,13 +26,29 @@ from ..config import Settings
 
 log = logging.getLogger(__name__)
 
-DETAIL_TABLES = ("raw_packets", "inverter_readings", "charge_controller_readings", "battery_monitor_readings")
+DETAIL_TABLES = ("raw_packets", "inverter_readings", "charge_controller_readings", "battery_monitor_readings",
+                 "inverter_modbus_readings")
 PAUSE_AFTER = timedelta(seconds=10)  # a gap longer than this in the stream counts as a pause
 RUN_BREAK = timedelta(seconds=30)  # generator off this long ends a run
 MAX_STEP = timedelta(seconds=5)  # don't integrate energy across data gaps longer than this
 
 # ------------------------------------------------------------------ 1 minute
 _MINUTE_SQL = [
+    """
+    INSERT INTO inverter_modbus_1min
+    SELECT date_trunc('minute', ts), port, count(*),
+           round(avg(ac_input_hz) FILTER (WHERE ac_input_hz > 0), 1),
+           round(avg(ac_input_v) FILTER (WHERE ac_input_v > 0)),
+           max(l_transformer_c), max(l_capacitor_c), max(l_fet_c),
+           max(r_transformer_c), max(r_capacitor_c), max(r_fet_c)
+    FROM inverter_modbus_readings WHERE ts >= %(start)s AND ts < %(end)s
+    GROUP BY 1, 2
+    ON CONFLICT (port, minute) DO UPDATE SET
+        samples = EXCLUDED.samples, ac_input_hz = EXCLUDED.ac_input_hz, ac_input_v = EXCLUDED.ac_input_v,
+        l_transformer_max_c = EXCLUDED.l_transformer_max_c, l_capacitor_max_c = EXCLUDED.l_capacitor_max_c,
+        l_fet_max_c = EXCLUDED.l_fet_max_c, r_transformer_max_c = EXCLUDED.r_transformer_max_c,
+        r_capacitor_max_c = EXCLUDED.r_capacitor_max_c, r_fet_max_c = EXCLUDED.r_fet_max_c
+    """,
     """
     INSERT INTO inverter_1min
     SELECT date_trunc('minute', ts), port, count(*),

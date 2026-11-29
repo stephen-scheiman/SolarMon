@@ -155,6 +155,14 @@ Used for colour on the dashboard and for low/high voltage events. Thresholds are
 
 LiFePO4 voltage is flat across most of its charge range, so **SOC from the FNDC is the primary charge indicator** and voltage is secondary.
 
+### 3.6 Second source: Modbus/TCP (SunSpec), added 2026-11-29
+
+The UDP stream has no AC frequency, AC input details or inverter temperatures. The MATE3s also serves OutBack's SunSpec map over Modbus/TCP on port 502 (turned on at the MATE3s itself; the OPTICS RE configuration only shows the port). The map at register 40000 has: common (1), OutBack system (64110), MATE3s (64120), standard split-phase inverter (102, whose frequency field the MATE3s leaves unfilled), grid-support blocks (120–145), Radian real time (64115) and configuration (64116), each charge controller (64111/64112) and the battery monitor (64118/64119).
+
+SolarMon reads only **model 64115** (Radian real time), every 5 s (`[modbus]` in config.toml; `modbus.py`). Fields used, as confirmed against live values: AC input frequency (offset 34, scale factor at offset 4 = −1, so 600 = 60.0 Hz; 0 with no AC), AC input voltage (35), input state and selection (36, 33), min/max AC input voltage (37, 38), temperature-compensated charge target (23, scale factor at 1), and the left/right power modules' transformer, capacitor and FET temperatures (26–31, °C; stored in °C, shown in °F on the dashboard). −32768 means "not implemented".
+
+SolarMon only ever sends function 3 (read holding registers); a test checks this. Modbus/TCP has no authentication, so anything on the network could also *write* MATE3s settings while it is on.
+
 ---
 
 ## 4. Architecture
@@ -232,6 +240,8 @@ Views: `v_devices`, `v_latest_inverter`, `v_latest_charge_controllers`, `v_lates
 | `solar_daily` | controller per day | kWh (the controller's own counter at its peak), Ah, peak PV W |
 | `generator_runs` | generator run | start and stop, `auto` (the Radian relay closed first) or `manual`, run time, kWh from the generator, battery V and SOC at start and stop. A run starts when the relay closes or AC appears on GEN, and ends after 30 s of "off" readings; a gap with no data at all (Mac asleep, stream paused) doesn't end it |
 | `daily_summary` | day | solar kWh and peak, battery in/out kWh, load kWh and peak, SOC and voltage range, generator hours, kWh and starts, **data coverage** (seconds with data out of seconds in the day), and stream pauses (gaps over 10 s: count and total). `complete` is false for today |
+
+`inverter_modbus_readings` (one row per Modbus poll, partitioned by day and covered by retention) and `inverter_modbus_1min` (generator frequency and voltage averaged while AC was present, hottest temperature per module part) hold the Modbus values (migration 003).
 
 Energy totals are average power × the seconds actually captured, so a day with low coverage under-counts; its coverage figure says by how much. Views: `v_daily`, `v_generator_runs`, and `v_solar_daily` (now read from `solar_daily`, so it survives retention).
 
@@ -387,6 +397,7 @@ The early prototype (`main.py`, `datapipe.py`, `sql_stuff`, `solar_log.txt`) was
 | Device disappears from the stream | `device_offline` event; it reappears automatically |
 | App restart | Ingestion resumes; gaps are visible in charts rather than interpolated |
 | MATE3s IP changes | Irrelevant: we listen on all interfaces; source IP is recorded |
+| MATE3s Modbus unreachable | The poller reports it in the footer and on `/api/live`, and retries with backoff (5 s doubling to 60 s). The UDP side is unaffected. Readings taken while the database is down are spooled like everything else. |
 | Mac goes to sleep | A sleeping Mac doesn't receive the stream. Before 2026-11-29 the Mac idle-slept after a minute and only woke for ~30 s every ~15 min overnight (Power Nap), so only ~25% of seconds were captured; every gap matched a sleep in `pmset -g log`. `solarmon run` now holds a "prevent idle system sleep" assertion through `/usr/bin/caffeinate -i -w <pid>` for as long as it runs (`[system] keep_awake`, default on). The display can still sleep; closing a laptop's lid still sleeps the Mac. |
 
 Logs go to `~/Library/Application Support/SolarMon/logs/` (the PostgreSQL server log is there from M2; app logging to a rotating file arrives with the launchd service in M5). The prototype's text log is replaced by the `raw_packets` table.

@@ -25,6 +25,7 @@ from ..capture import RawDatagram
 from ..config import Settings
 from ..decoder import BatteryMonitorReading, ChargeControllerReading, InverterReading, Packet, decode_packet
 from ..hub import Event
+from ..modbus import RadianModbusReading
 from . import rows as R
 
 log = logging.getLogger(__name__)
@@ -49,9 +50,10 @@ class WriterStats:
 class _Batch:
     datagrams: list[tuple[RawDatagram, Packet]] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
+    modbus: list[RadianModbusReading] = field(default_factory=list)
 
     def __bool__(self) -> bool:
-        return bool(self.datagrams or self.events)
+        return bool(self.datagrams or self.events or self.modbus)
 
 
 class DbWriter:
@@ -78,6 +80,9 @@ class DbWriter:
 
     def submit_events(self, events: list[Event]) -> None:
         self._batch.events.extend(events)
+
+    def submit_modbus(self, reading: RadianModbusReading) -> None:
+        self._batch.modbus.append(reading)
 
     # --------------------------------------------------------------- loop
     async def run(self) -> None:
@@ -171,12 +176,14 @@ class DbWriter:
                         daily.append(d)
         devices = R.device_rows(readings, self.settings.device_names)
         events = [R.event_row(e) for e in batch.events]
+        modbus = [m.to_dict() | {"ts": m.ts} for m in batch.modbus]
 
         new_days: set[str] = set()
         async with conn.transaction():
             async with conn.cursor() as cur:
-                if raw_rows:
-                    new_days = await self._ensure_partitions(cur, [r["received_at"] for r in raw_rows])
+                times = [r["received_at"] for r in raw_rows] + [m["ts"] for m in modbus]
+                if times:
+                    new_days = await self._ensure_partitions(cur, times)
                 if devices:
                     await cur.executemany(
                         R.insert_sql(
@@ -194,6 +201,7 @@ class DbWriter:
                     ("inverter_readings", inv),
                     ("charge_controller_readings", cc),
                     ("battery_monitor_readings", bm),
+                    ("inverter_modbus_readings", modbus),
                 ):
                     if rows:
                         await cur.executemany(R.insert_sql(table, list(rows[0])), rows)
@@ -220,6 +228,7 @@ class DbWriter:
     def _batch_lines(batch: _Batch) -> list[str]:
         lines = [json.dumps({"type": "raw", **json.loads(raw.to_json())}) for raw, _ in batch.datagrams]
         lines += [json.dumps({"type": "event", **e.to_dict()}) for e in batch.events]
+        lines += [json.dumps({"type": "modbus", **m.to_dict()}) for m in batch.modbus]
         return lines
 
     @staticmethod
@@ -242,9 +251,12 @@ class DbWriter:
             return sum(1 for line in fh if line.strip())
 
     @staticmethod
-    def _parse_line(line: str) -> RawDatagram | Event:
+    def _parse_line(line: str) -> RawDatagram | Event | RadianModbusReading:
         d = json.loads(line)
-        if d.pop("type") == "event":
+        kind = d.pop("type")
+        if kind == "modbus":
+            return RadianModbusReading.from_dict(d)
+        if kind == "event":
             return Event(datetime.fromisoformat(d["ts"]), d["port"], d["kind"], d["description"], d["severity"])
         return RawDatagram.from_json(json.dumps(d))
 
@@ -257,6 +269,8 @@ class DbWriter:
                 item = self._parse_line(line)
                 if isinstance(item, Event):
                     chunk.events.append(item)
+                elif isinstance(item, RadianModbusReading):
+                    chunk.modbus.append(item)
                 else:
                     chunk.datagrams.append((item, decode_packet(item.payload, item.received_at, item.source_ip)))
             try:

@@ -21,6 +21,7 @@ class LiveState:
     settings: Settings
     trends: Trends = field(default_factory=Trends)
     writer: object | None = None  # db.writer.DbWriter when the database is in use
+    modbus: object | None = None  # modbus.ModbusPoller when Modbus polling is on
     last_sample: dict = field(default_factory=dict)
     last_sample_at: datetime | None = None
 
@@ -62,6 +63,7 @@ def _status(live: LiveState, now: datetime) -> dict:
             "errors": hub.error_count,
         },
         "db": db,
+        "modbus": {"ok": live.modbus.fresh(now) is not None, "text": live.modbus.describe(now)} if live.modbus else None,
     }
 
 
@@ -265,6 +267,20 @@ def _inverter_input(solar: dict, battery: dict, generator: dict) -> dict:
     }
 
 
+def _add_modbus(live: LiveState, now: datetime, inverter: dict, generator: dict) -> None:
+    """Values only Modbus has: generator frequency, and the Radian's module temperatures."""
+    m = live.modbus.fresh(now) if live.modbus is not None else None
+    if inverter.get("present"):
+        inverter["temps"] = None if m is None else {
+            "left": {"transformer_c": m.l_transformer_c, "capacitor_c": m.l_capacitor_c, "fet_c": m.l_fet_c},
+            "right": {"transformer_c": m.r_transformer_c, "capacitor_c": m.r_capacitor_c, "fet_c": m.r_fet_c},
+            "hottest_c": m.hottest_c,
+        }
+    if generator.get("present"):
+        on = m is not None and generator.get("available") and (m.ac_input_hz or 0) > 0
+        generator["frequency_hz"] = m.ac_input_hz if on else None
+
+
 def build_view(live: LiveState, now: datetime, include_trends: bool = False) -> dict:
     solar = _solar(live)
     battery = _battery(live)
@@ -272,6 +288,7 @@ def build_view(live: LiveState, now: datetime, include_trends: bool = False) -> 
     generator = _generator(live)
     if inverter.get("present"):
         inverter["input"] = _inverter_input(solar, battery, generator)
+    _add_modbus(live, now, inverter, generator)
     view = {
         "status": _status(live, now),
         "system": {

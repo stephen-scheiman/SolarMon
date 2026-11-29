@@ -34,6 +34,11 @@ class Pipeline:
         self.hub, self.renderer, self.recorder, self.writer = hub, renderer, recorder, writer
         self.live = None  # web.view.LiveState when the dashboard is on
         self.rollup = None  # db.rollup.RollupJob when the database is on
+        self.modbus = None  # modbus.ModbusPoller when Modbus polling is on
+
+    def handle_modbus(self, reading) -> None:
+        if self.writer:
+            self.writer.submit_modbus(reading)
         self.status_prefix: str | None = None
 
     def handle(self, raw: RawDatagram) -> None:
@@ -96,6 +101,13 @@ async def _run(s: Settings, args) -> int:
 
         pipe.rollup = RollupJob(inst.conninfo(), s)
         rollup_task = asyncio.create_task(pipe.rollup.run())
+    modbus_task = None
+    if s.modbus_enabled:
+        from .modbus import ModbusPoller
+
+        pipe.modbus = ModbusPoller(lambda: s.modbus_host or pipe.hub.source_ip, pipe.handle_modbus,
+                                   s.modbus_port, s.modbus_unit, s.modbus_interval_s)
+        modbus_task = asyncio.create_task(pipe.modbus.run())
     web_server = web_task = None
     if not args.no_web:
         try:
@@ -135,6 +147,8 @@ async def _run(s: Settings, args) -> int:
     finally:
         tick.cancel()
         transport.close()
+        if modbus_task:
+            modbus_task.cancel()
         if web_server is not None:
             web_server.should_exit = True
             try:
@@ -174,7 +188,7 @@ def _start_web(pipe: Pipeline, s: Settings, port: int):
             seed_from_db(trends, pipe.writer.conninfo)
         except Exception:
             pass  # sparklines just start empty
-    pipe.live = LiveState(hub=pipe.hub, settings=s, trends=trends, writer=pipe.writer)
+    pipe.live = LiveState(hub=pipe.hub, settings=s, trends=trends, writer=pipe.writer, modbus=pipe.modbus)
     db = pipe.writer.conninfo if pipe.writer else None
     server = make_server(create_app(pipe.live, db=db), s.web_bind, port)
     task = asyncio.create_task(server.serve(sockets=[sock]))
