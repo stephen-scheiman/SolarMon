@@ -423,6 +423,7 @@ Logs go to `~/Library/Application Support/SolarMon/logs/`: `solarmon.log` (servi
 | M4 ✅ | **History, energy, events** (done 2026-11-29) | Charts, mode timeline, daily energy, event log; generator runs (run time, kWh, starts, battery at start/stop); daily data coverage; rollups and retention running |
 | M5 ✅ | **Run as a service** (done 2026-11-29) | launchd agents, nightly backups, System screen; survives reboot |
 | M6 🚧 | **Pi collector + cloud server** (software built 2026-11-29; deployment waits for the Pi and a provider) | A Raspberry Pi at home collects the UDP stream and Modbus and forwards them to SolarMon on a small cloud server; no gaps through internet outages; dashboard reachable from your devices anywhere over Tailscale; the Mac is no longer needed |
+| M7 | **Weather and solar performance** (planned 2026-11-29) | Each array's output compared with the sunlight it got (modeled, then measured once the Davis solar sensor is in), plus the two arrays compared with each other; underperformance flagged; outdoor temperature, wind, rain and smoke shown alongside the solar history |
 | Later | alerts (low SOC, errors, generator start) as macOS notifications or push; CSV export |
 
 **As built (M5):** `solarmon service install` sets up two launchd agents in `~/Library/LaunchAgents`: `local.solarmon.postgres` runs `postgres -D <data dir>` in the foreground (launchd owns and restarts it; `solarmon db start/stop` refuse while it does), and `local.solarmon` runs `solarmon run --service` (KeepAlive, restarted at most every 10 s, ProcessType Interactive so macOS doesn't throttle it). Both start at login; for the Mac to come back by itself after a power cut, turn on automatic login and "Start up automatically after a power failure". `solarmon run --service` logs to a rotating file instead of the terminal, waits for the database agent rather than starting its own server, and keeps the Mac awake. Nightly backups (`[backup] time`, default 03:30, newest 14 kept) run inside it with `pg_dump -Fc`; if the Mac was off at that time the backup runs as soon as it's back. `solarmon service status | restart | logs | uninstall` manage it.
@@ -480,6 +481,32 @@ A Pi Zero 2 W (~$15) was ruled out: Wi-Fi only, the same kind of link that cause
 - Left for deployment: choose the provider, set up the VM (PostgreSQL + `solarmon service install`), Tailscale everywhere, move history with `pg_dump`/`pg_restore`, point the MATE3s at the Pi.
 
 **Still to decide:** the cloud provider (a quick look on 2026-11-29: Hetzner about $4–5/month was the cheapest paid option in most comparisons; Google's always-free e2-micro has 1 GB RAM / 30 GB disk; Oracle's always-free Arm tier was halved in 2026 and reclaims idle VMs); powering the Pi from the wall or the battery bank; whether to build the local fallback page.
+
+### 11.2 Milestone 7 plan: weather and solar performance
+
+**Goal.** Answer "did the panels do as well as they should have today?", and explain the days they didn't. Catch dirt, snow, shading, a failing panel, string or connection early, instead of noticing a slow drop in harvest months later.
+
+**Data sources (all read-only):**
+- **Modeled sunlight (free, no account):** Open-Meteo's hourly/15-minute shortwave radiation (global, direct and diffuse) and cloud cover for the site's latitude/longitude. Good at clear vs. cloudy; blind to local haze or a single passing cloud.
+- **The Davis Vantage Pro2 via the WeatherLink v2 cloud API:** outdoor temperature, humidity, wind, rain and barometer now; **solar radiation once a Davis Solar Radiation Sensor (#6450, on the #6673 sensor shelf) is added**, at which point measured sunlight replaces the model automatically. An API key v2 and secret are generated at weatherlink.com and put in `config.toml` (`[weatherlink] api_key`, `api_secret`) by the owner; never committed, never pasted in chat. Update rate and history access depend on the WeatherLink subscription; 15-minute data is enough for this.
+- **The two Davis AirLink sensors on the LAN** (local API, `GET /v1/current_conditions`): outdoor temperature/humidity and PM2.5. Wildfire smoke cuts solar output noticeably; logging PM2.5 explains "hazy" low days.
+
+**How performance is judged.** The two arrays have different orientations and sizes, so they are never compared raw:
+1. **Physical model (when the array details are configured):** `[arrays.2]` / `[arrays.3]` with tilt, azimuth and rated kW (STC). Sunlight (modeled or measured, which is on a level surface) is converted to the sunlight on each array's tilted plane with standard solar geometry (sun position, a transposition model such as Perez or Hay-Davies), then to expected DC power with a temperature correction from outdoor temperature. Result per array: expected vs. actual power and a daily **performance ratio** (actual kWh ÷ expected kWh). Accurate from day one.
+2. **Learned baselines (always, no setup):** each array is compared with its own history: its normal output for that sunlight level, time of day and time of year, learned from clear-sky days. Shop vs. Post is compared through their **ratio**, against the ratio usually seen at that time of day and season (it varies naturally because they face different ways); a step change flags one array. Needs a few weeks of history; doubles as a cross-check on the physical model.
+
+Underperformance (e.g. ratio below its normal band on a clear day, or one array drifting against the other over several days) becomes an event and is shown on the Energy screen.
+
+**Storage:** `weather_readings` (per source, every few minutes; partitioned like the other detail tables) and `weather_1min`/`weather_daily` rollups; `array_performance_daily` (expected kWh, actual kWh, ratio, method used, clear-sky flag) per array per day.
+
+**Screens:**
+- History: sunlight (W/m²) overlaid on the solar chart, an expected-vs-actual line per array, outdoor temperature, PM2.5.
+- Energy: a daily performance-ratio chart per array and a "Shop vs. Post" ratio chart, with flagged days.
+- Live: outdoor temperature and conditions on the dashboard; a cold-charging warning for the LiFePO4 bank when it is below freezing outside (no real battery temperature sensor is fitted).
+
+**Where it runs:** after milestone 6, the Pi polls the AirLinks (local) and the cloud server fetches Open-Meteo and WeatherLink; before that, the Mac does all three.
+
+**Needed from the owner:** each array's tilt, azimuth and rated size (optional but recommended); the WeatherLink API key and secret in config; the site's latitude/longitude (or SolarMon asks Open-Meteo using an approximate location from config); optionally, the Davis solar sensor.
 
 ---
 
