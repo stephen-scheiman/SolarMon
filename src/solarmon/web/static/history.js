@@ -640,15 +640,91 @@ function drawEvents() {
   $("ev-list").replaceChildren(el("table", { class: "data events-table" }, el("tbody", {}, ...body)));
 }
 
+// ------------------------------------------------------------------ system
+function bytes(n) {
+  if (n === null || n === undefined) return "–";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+  return `${n.toFixed(n >= 100 || i === 0 ? 0 : 1)} ${u[i]}`;
+}
+function ago(iso) {
+  if (!iso) return "–";
+  const s = (Date.now() - new Date(iso)) / 1000;
+  return s < 90 ? `${Math.round(s)} s ago` : `${fmtDuration(s)} ago`;
+}
+function kv(title, rows, status) {
+  const dl = el("dl", { class: "kv" });
+  for (const [k, v] of rows) {
+    if (v === undefined) continue;
+    dl.append(el("dt", { text: k }), v instanceof Node ? el("dd", {}, v) : el("dd", { text: v ?? "–" }));
+  }
+  const head = el("header", {}, el("span", { class: "kicker", text: title }));
+  if (status) head.append(el("span", { class: `badge ${status[1]}`, text: status[0] }));
+  return el("article", { class: "card" }, head, dl);
+}
+async function loadSystem() {
+  let d;
+  try {
+    d = await getJSON("/api/system");
+  } catch (e) {
+    setText($("sys-meta"), `Couldn't load: ${e.message}`);
+    return;
+  }
+  setText($("sys-meta"), `Updated ${new Date(d.now).toLocaleTimeString()}`);
+  const st = d.stream, sv = d.service, db = d.database, bk = d.backups, mb = d.modbus, sto = d.storage;
+  const live = st.age_s !== null && st.age_s < 10;
+  const cards = [
+    kv("Data stream (UDP)", [
+      ["MATE3s", `${st.mac || "?"} @ ${st.source_ip || "?"}`], ["UDP port", String(st.udp_port)],
+      ["Packet rate", `${st.packet_rate.toFixed(1)} per second`], ["Last packet", ago(st.last_packet_at)],
+      ["Data packets", st.data_packets.toLocaleString()], ["MATE3s log lines", st.ignored_packets.toLocaleString()],
+      ["Decode errors", String(st.decode_errors)],
+    ], live ? ["Receiving", "green"] : ["No data", "red"]),
+    kv("Background service", [
+      ["Running as", sv.launchd ? "launchd agent (starts at login)" : "a terminal or session (stops when it closes)"],
+      ["Process", `pid ${sv.pid}`], ["Up for", sv.uptime_s === null ? "–" : fmtDuration(sv.uptime_s)],
+      ["Keeping the Mac awake", sv.keep_awake ? "Yes" : "No"], ["Log file", sv.log_file],
+    ], sv.launchd ? ["Service", "green"] : ["Manual", "amber"]),
+  ];
+  if (db) cards.push(kv("Database", [
+    ["Server", db.server_version], ["Schema", db.schema_version ? `version ${db.schema_version}` : "–"],
+    ["Size", bytes(db.size_bytes)], ["Writer", db.writer], ["Rollups", db.rollups],
+    ["1-second detail", db.detail_from ? `since ${fmtFull(new Date(db.detail_from))} (${db.detail_days} days kept, limit ${db.full_detail_days})` : "–"],
+    ["1-minute history", db.history_from ? `since ${fmtFull(new Date(db.history_from))}` : "–"],
+    ["Generator runs / events", `${db.generator_runs ?? "–"} / ${db.events?.toLocaleString() ?? "–"}`],
+    ["Spooled / rejected", `${db.spooled} / ${db.rejected}`], db.error ? ["Error", db.error] : ["", undefined],
+  ], db.reachable && db.writer_ok && db.rollups_ok ? ["OK", "green"] : ["Problem", "red"]));
+  if (bk) cards.push(kv("Backups", [
+    ["Last", bk.last_at ? `${fmtFull(new Date(bk.last_at))} (${bytes(bk.last_size)})` : "none yet"],
+    ["Schedule", `nightly at ${bk.time}, newest ${bk.keep} kept`], ["Kept now", String(bk.count)], ["Folder", bk.folder],
+  ], bk.ok ? (bk.last_at ? ["OK", "green"] : ["Pending", "amber"]) : ["Failing", "red"]));
+  cards.push(mb ? kv("Modbus (SunSpec)", [
+    ["MATE3s", mb.host || "?"], ["Status", mb.text], ["Polling", `every ${mb.interval_s} s, read-only`],
+  ], mb.ok ? ["OK", "green"] : ["Problem", "red"]) : kv("Modbus (SunSpec)", [["Status", "off ([modbus] enabled = false)"]]));
+  cards.push(kv("Storage", [
+    ["Disk free", sto.disk_free_bytes ? `${bytes(sto.disk_free_bytes)} of ${bytes(sto.disk_total_bytes)}` : "–"],
+    ["SolarMon folder", sto.home], ["Settings", sto.config], ["Logs", sto.logs],
+  ]));
+  const devs = el("article", { class: "card wide" }, el("header", {}, el("span", { class: "kicker", text: "Devices on the HUB" })),
+    el("div", { class: "table-wrap" }, table(["Port", "Name", "Device", "Status", "Last seen"],
+      d.devices.map((x) => [String(x.port).padStart(2, "0"), x.name || "–", x.model,
+        el("span", { class: `badge ${x.online ? "green" : "red"}`, text: x.online ? "Online" : "Offline" }), ago(x.last_seen)]))),
+    el("p", { class: "sub", text: "Names come from [devices] in the settings file." }));
+  $("sys-grid").replaceChildren(devs, ...cards);
+}
+
 // ------------------------------------------------------------------ router
+const VIEWS = ["live", "history", "energy", "events", "system"];
 function showView(name) {
-  if (!["live", "history", "energy", "events"].includes(name)) name = "live";
+  if (!VIEWS.includes(name)) name = "live";
   H.view = name;
-  for (const v of ["live", "history", "energy", "events"]) $(`view-${v}`).hidden = v !== name;
+  for (const v of VIEWS) $(`view-${v}`).hidden = v !== name;
   document.querySelectorAll("#tabs a").forEach((a) => a.classList.toggle("on", a.dataset.view === name));
   if (name === "history") loadHistory();
   if (name === "energy") loadEnergy();
   if (name === "events") loadEvents();
+  if (name === "system") loadSystem();
   if (name === "live" && typeof state !== "undefined") state.layoutDirty = true;
 }
 window.addEventListener("hashchange", () => showView(location.hash.slice(1)));
@@ -679,6 +755,9 @@ setInterval(() => {
   if (H.view === "energy") loadEnergy();
   if (H.view === "events" && !H.ev.rows.length) loadEvents();
 }, 60000);
+setInterval(() => {
+  if (!document.hidden && H.view === "system") loadSystem();
+}, 5000);
 setInterval(() => {
   if (!document.hidden && H.view === "events" && !$("ev-q").value && H.ev.rows.length <= 100) loadEvents();
 }, 15000);

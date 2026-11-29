@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import tomllib
 from dataclasses import dataclass, field
+from datetime import time
 from pathlib import Path
 
 DEFAULT_HOME = Path.home() / "Library" / "Application Support" / "SolarMon"
@@ -43,6 +44,8 @@ class Settings:
     web_bind: str = "127.0.0.1"  # this Mac only; mobile access is a later iteration
     web_port: int = 8080
     # Modbus/TCP (read-only) for values the UDP stream lacks: generator frequency, inverter temperatures
+    backup_time: time = time(3, 30)  # nightly backup at or after this local time
+    backup_keep: int = 14  # newest dumps to keep
     modbus_enabled: bool = False
     modbus_host: str | None = None  # None: the address the UDP stream comes from
     modbus_port: int = 502
@@ -121,6 +124,12 @@ def apply_config(s: Settings, data: dict) -> Settings:
     web = data.get("web", {})
     s.web_bind = str(web.get("bind", s.web_bind))
     s.web_port = int(web.get("port", s.web_port))
+
+    bk = data.get("backup", {})
+    if "time" in bk:
+        h, m = str(bk["time"]).split(":")
+        s.backup_time = time(int(h), int(m))
+    s.backup_keep = int(bk.get("keep", s.backup_keep))
 
     mb = data.get("modbus", {})
     s.modbus_enabled = bool(mb.get("enabled", s.modbus_enabled))

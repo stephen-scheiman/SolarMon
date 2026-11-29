@@ -313,8 +313,8 @@ Why the browser rather than a native Python GUI: animated SVG power-flow diagram
 - The full event log, newest first and grouped by day, filterable by kind (mode changes, generator, errors and warnings, data stream and devices, AUX, other), device, severity and text, with "Show older events".
 - Mode changes show how long the new mode lasted.
 
-**5. System**
-- Discovered devices (port, model, label you can edit, last seen), packet rate, decode-error count, DB size, retention, last backup.
+**5. System** (as built in M5)
+- Devices on the HUB (port, name from config, model, online, last seen); data stream (MATE3s address, packet rate, last packet, decode errors); background service (launchd or manual, uptime, keep-awake, log file); database (server, schema, size, writer and rollup status, how far back 1-second detail and 1-minute history go, spooled/rejected); backups (last, schedule, how many kept); Modbus; disk space and paths. Refreshes every 5 s. Device names are edited in config.toml, not on the page.
 
 ### 6.3 Visual design
 - Dark theme by default (it's often viewed glanceably, sometimes at night), with a light theme.
@@ -400,7 +400,7 @@ The early prototype (`main.py`, `datapipe.py`, `sql_stuff`, `solar_log.txt`) was
 | MATE3s Modbus unreachable | The poller reports it in the footer and on `/api/live`, and retries with backoff (5 s doubling to 60 s). The UDP side is unaffected. Readings taken while the database is down are spooled like everything else. |
 | Mac goes to sleep | A sleeping Mac doesn't receive the stream. Before 2026-11-29 the Mac idle-slept after a minute and only woke for ~30 s every ~15 min overnight (Power Nap), so only ~25% of seconds were captured; every gap matched a sleep in `pmset -g log`. `solarmon run` now holds a "prevent idle system sleep" assertion through `/usr/bin/caffeinate -i -w <pid>` for as long as it runs (`[system] keep_awake`, default on). The display can still sleep; closing a laptop's lid still sleeps the Mac. |
 
-Logs go to `~/Library/Application Support/SolarMon/logs/` (the PostgreSQL server log is there from M2; app logging to a rotating file arrives with the launchd service in M5). The prototype's text log is replaced by the `raw_packets` table.
+Logs go to `~/Library/Application Support/SolarMon/logs/`: `solarmon.log` (service mode: events, warnings, a status line every 15 minutes; rotated at 5 MB, 5 kept), `postgres.log`, and `service.out.log`/`service.err.log` (anything launchd captures, e.g. a crash). The prototype's text log is replaced by the `raw_packets` table.
 
 ---
 
@@ -421,7 +421,9 @@ Logs go to `~/Library/Application Support/SolarMon/logs/` (the PostgreSQL server
 | M2 ✅ | **Own Postgres + storage** (done 2026-11-27) | `solarmon db init` creates the cluster; migrations run; live data lands in readable tables; spool-on-failure works |
 | M3 ✅ | **Live dashboard** (done 2026-11-27) | Power-flow screen updates every second from the WebSocket, with stale detection |
 | M4 ✅ | **History, energy, events** (done 2026-11-29) | Charts, mode timeline, daily energy, event log; generator runs (run time, kWh, starts, battery at start/stop); daily data coverage; rollups and retention running |
-| M5 | **Run as a service** | launchd agents, nightly backups, System screen; survives reboot |
+| M5 ✅ | **Run as a service** (done 2026-11-29) | launchd agents, nightly backups, System screen; survives reboot |
+
+**As built (M5):** `solarmon service install` sets up two launchd agents in `~/Library/LaunchAgents`: `local.solarmon.postgres` runs `postgres -D <data dir>` in the foreground (launchd owns and restarts it; `solarmon db start/stop` refuse while it does), and `local.solarmon` runs `solarmon run --service` (KeepAlive, restarted at most every 10 s, ProcessType Interactive so macOS doesn't throttle it). Both start at login; for the Mac to come back by itself after a power cut, turn on automatic login and "Start up automatically after a power failure". `solarmon run --service` logs to a rotating file instead of the terminal, waits for the database agent rather than starting its own server, and keeps the Mac awake. Nightly backups (`[backup] time`, default 03:30, newest 14 kept) run inside it with `pg_dump -Fc`; if the Mac was off at that time the backup runs as soon as it's back. `solarmon service status | restart | logs | uninstall` manage it.
 | Later | Mobile access (phones/tablets on the home network, with access hardening); alerts (low SOC, errors, generator start) as macOS notifications or push; CSV export |
 
 ---

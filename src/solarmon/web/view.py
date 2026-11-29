@@ -22,6 +22,7 @@ class LiveState:
     trends: Trends = field(default_factory=Trends)
     writer: object | None = None  # db.writer.DbWriter when the database is in use
     modbus: object | None = None  # modbus.ModbusPoller when Modbus polling is on
+    pipeline: object | None = None  # the running __main__.Pipeline (for the System screen)
     last_sample: dict = field(default_factory=dict)
     last_sample_at: datetime | None = None
 

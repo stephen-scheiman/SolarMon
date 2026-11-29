@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sys
 from datetime import datetime
 
@@ -232,8 +233,13 @@ def summary_line(p: Packet, settings: Settings | None = None) -> str:
     return " | ".join(parts)
 
 
+_event_log = logging.getLogger("solarmon.events")
+_LEVELS = {"info": logging.INFO, "warning": logging.WARNING, "error": logging.ERROR}
+
+
 class Renderer:
-    """Formats: 'panel' (redrawn screen), 'lines' (one line per packet), 'json'."""
+    """Formats: 'panel' (redrawn screen), 'lines' (one line per packet), 'json', and 'log'
+    (no per-packet output; events go to the log file; used by the background service)."""
 
     def __init__(self, fmt: str, stream=sys.stdout, settings: Settings | None = None):
         self.stream = stream
@@ -243,6 +249,9 @@ class Renderer:
         self.style = Style(tty)
 
     def on_packet(self, packet: Packet, events: list[Event]) -> None:
+        if self.fmt == "log":
+            self.on_events(events)
+            return
         if self.fmt == "json":
             self.stream.write(json.dumps(packet.to_dict()) + "\n")
         elif self.fmt == "lines":
@@ -252,7 +261,10 @@ class Renderer:
         self.stream.flush()
 
     def on_events(self, events: list[Event]) -> None:
-        if self.fmt == "lines":
+        if self.fmt == "log":
+            for e in events:
+                _event_log.log(_LEVELS.get(e.severity, logging.INFO), e.description)
+        elif self.fmt == "lines":
             for e in events:
                 self.stream.write(f"    ▸ {_event_text(self.style, e)}\n")
             self.stream.flush()

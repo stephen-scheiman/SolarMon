@@ -157,7 +157,10 @@ class PgInstance:
         from datetime import datetime
 
         out_dir.mkdir(parents=True, exist_ok=True)
-        out = out_dir / f"{self.dbname}-{datetime.now():%Y%m%d-%H%M%S}.dump"
+        stamp = f"{self.dbname}-{datetime.now():%Y%m%d-%H%M%S}"
+        out, n = out_dir / f"{stamp}.dump", 2
+        while out.exists():  # two backups in the same second
+            out, n = out_dir / f"{stamp}-{n}.dump", n + 1
         self._run(
             self._bin("pg_dump"), "-h", str(self.socket_dir), "-p", str(self.port),
             "-Fc", "-f", str(out), self.dbname,

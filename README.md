@@ -32,6 +32,8 @@ solarmon run --no-web                # no dashboard (or --web-port 8081 to move 
 solarmon db status                   # is it running, row counts, size
 solarmon db psql                     # SQL prompt; try: SELECT * FROM v_latest_charge_controllers;
 solarmon db backup                   # pg_dump to ~/Library/Application Support/SolarMon/backups
+solarmon service install             # run in the background now and at every login (launchd); also nightly backups
+solarmon service status | restart | logs | uninstall
 solarmon db start | stop | migrate
 solarmon db rollup                   # rebuild 1-minute history, generator runs and daily summaries (add --apply-retention to drop expired days now)
 solarmon replay FILE [--speed 10]    # replay a .jsonl capture (or a prototype-format log); --speed 0 = instant
@@ -49,6 +51,18 @@ While `solarmon run` is running it keeps the Mac from idle-sleeping (a sleeping 
 The MATE3s must be set to send its data stream to this Mac on UDP port 57027. Optionally, turn on Modbus at the MATE3s and set `[modbus] enabled = true`: SolarMon then also reads the generator's frequency and the Radian's module temperatures every 5 s (read-only). Only one program can listen on that port at a time.
 
 Settings: `~/Library/Application Support/SolarMon/config.toml`. See [config.example.toml](config.example.toml) for every option. The environment variables `SOLARMON_HOME` and `SOLARMON_UDP_PORT` override it.
+
+## Running in the background
+
+`solarmon service install` hands the database and SolarMon over to launchd: both start at login and are restarted if they stop, the Mac is kept awake while SolarMon runs, and the dashboard stays at http://localhost:8080. Events, warnings and a status line every 15 minutes go to `~/Library/Application Support/SolarMon/logs/solarmon.log` (`solarmon service logs` follows it). The **System** tab shows whether everything is healthy.
+
+Backups run nightly at 03:30 (`[backup]` in config.toml) and the newest 14 are kept in `~/Library/Application Support/SolarMon/backups`. To restore one into the running database:
+
+```bash
+"$(brew --prefix postgresql@18)/bin/pg_restore" --clean --if-exists -h "$HOME/Library/Application Support/SolarMon/run" -p 5433 -d solarmon ~/Library/Application\ Support/SolarMon/backups/solarmon-YYYYMMDD-HHMMSS.dump
+```
+
+To stop using the service and go back to running `solarmon run` yourself: `solarmon service uninstall`.
 
 ## Tests
 

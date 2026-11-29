@@ -53,3 +53,8 @@ enabled = true
 host = "192.168.68.101"   # the MATE3s (leave out to use the address the UDP stream comes from)
 # port = 502
 # interval_s = 5
+
+# Nightly database backups (pg_dump) into <home>/backups, while SolarMon is running
+[backup]
+time = "03:30"        # local time; if the Mac was off then, it backs up as soon as it's running
+keep = 14             # newest backups to keep

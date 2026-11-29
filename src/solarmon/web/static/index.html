@@ -18,6 +18,7 @@
       <a href="#history" data-view="history">History</a>
       <a href="#energy" data-view="energy">Energy</a>
       <a href="#events" data-view="events">Events</a>
+      <a href="#system" data-view="system">System</a>
     </nav>
     <div id="conn" class="pill pill-wait"><span class="dot"></span><span id="conn-text">Connecting…</span></div>
     <div id="clock" class="clock"></div>
@@ -155,6 +156,11 @@
     </div>
     <article class="card"><div id="ev-list" class="table-wrap"></div>
       <button id="ev-more" class="more" hidden>Show older events</button></article>
+  </main>
+
+  <main id="view-system" class="view" hidden>
+    <div class="toolbar"><span class="muted" id="sys-meta"></span></div>
+    <div id="sys-grid" class="sys-grid"></div>
   </main>
 
   <footer id="footer" class="footer"></footer>

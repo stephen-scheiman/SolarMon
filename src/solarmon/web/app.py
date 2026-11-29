@@ -94,6 +94,12 @@ def create_app(live: LiveState, tick_s: float = 1.0, db: dict | None = None) -> 
         except psycopg.Error as e:
             raise HTTPException(503, f"database unavailable: {e}") from None
 
+    @app.get("/api/system")
+    async def api_system() -> dict:
+        from .system import system_info
+
+        return await system_info(live, db)
+
     @app.websocket("/ws/live")
     async def live_socket(ws: WebSocket) -> None:
         await ws.accept()

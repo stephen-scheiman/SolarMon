@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import errno
 import json
 import os
@@ -35,6 +36,9 @@ class Pipeline:
         self.live = None  # web.view.LiveState when the dashboard is on
         self.rollup = None  # db.rollup.RollupJob when the database is on
         self.modbus = None  # modbus.ModbusPoller when Modbus polling is on
+        self.backup = None  # db.backup.BackupJob when the database is on
+        self.awake = None  # power.KeepAwake
+        self.started_at = datetime.now(timezone.utc)
 
     def handle_modbus(self, reading) -> None:
         if self.writer:
@@ -77,17 +81,59 @@ def _make_pipeline(s: Settings, fmt: str, record: bool) -> Pipeline:
 
 
 # ---------------------------------------------------------------------- run
+_log = logging.getLogger("solarmon")
+_SERVICE = False  # set by `run --service`: messages go to the log file
+
+
+def _say(msg: str, level: int = logging.INFO) -> None:
+    if _SERVICE:
+        _log.log(level, msg)
+    else:
+        print(msg, file=sys.stderr)
+
+
+def setup_logging(s: Settings) -> Path:
+    """Rotating log file for the background service: <home>/logs/solarmon.log (5 × 5 MB)."""
+    from logging.handlers import RotatingFileHandler
+
+    s.log_dir.mkdir(parents=True, exist_ok=True)
+    path = s.log_dir / "solarmon.log"
+    handler = RotatingFileHandler(path, maxBytes=5_000_000, backupCount=5)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    root.addHandler(handler)
+    for noisy in ("uvicorn", "uvicorn.error", "uvicorn.access", "psycopg"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    return path
+
+
+async def _heartbeat(pipe: "Pipeline", every_s: float = 900) -> None:
+    """Service mode: a status line in the log every 15 minutes."""
+    while True:
+        await asyncio.sleep(every_s)
+        now = datetime.now(timezone.utc)
+        h = pipe.hub
+        parts = [f"{h.packet_rate():.1f} packets/s", f"{h.data_packets:,} data packets", f"{h.error_count} decode errors"]
+        for x in (pipe.writer, pipe.modbus):
+            if x is not None:
+                parts.append(x.describe(now))
+        if pipe.rollup is not None:
+            parts.append(pipe.rollup.describe())
+        _log.info("status: %s", " · ".join(parts))
+
+
 async def _run(s: Settings, args) -> int:
     queue: asyncio.Queue[RawDatagram] = asyncio.Queue()
     try:
         transport = await start_receiver(s.udp_bind, args.port or s.udp_port, queue)
     except OSError as e:
         if e.errno == errno.EADDRINUSE:
-            print(f"UDP port {args.port or s.udp_port} is already in use (is another solarmon already running?)", file=sys.stderr)
+            _say(f"UDP port {args.port or s.udp_port} is already in use (is another solarmon already running?)")
             return 1
         raise
     pipe = _make_pipeline(s, args.format, record=not args.no_record)
-    writer_task = rollup_task = None
+    writer_task = rollup_task = backup_task = None
     if not args.no_db:
         from .db.writer import DbWriter
 
@@ -101,6 +147,10 @@ async def _run(s: Settings, args) -> int:
 
         pipe.rollup = RollupJob(inst.conninfo(), s)
         rollup_task = asyncio.create_task(pipe.rollup.run())
+        from .db.backup import BackupJob
+
+        pipe.backup = BackupJob(s, inst)
+        backup_task = asyncio.create_task(pipe.backup.run())
     modbus_task = None
     if s.modbus_enabled:
         from .modbus import ModbusPoller
@@ -113,26 +163,27 @@ async def _run(s: Settings, args) -> int:
         try:
             web_server, web_task, url = _start_web(pipe, s, args.web_port or s.web_port)
         except OSError as e:
-            print(f"Dashboard not started: port {args.web_port or s.web_port} is unavailable ({e.strerror}).", file=sys.stderr)
+            _say(f"Dashboard not started: port {args.web_port or s.web_port} is unavailable ({e.strerror}).")
             url = None
         if url:
             pipe.status_prefix = f"Dashboard {url}"
     if pipe.renderer.fmt != "panel":
         where = f", recording to {s.raw_dir}" if pipe.recorder else ""
         db = f", writing to database {s.db_name}" if pipe.writer else ""
-        print(f"Listening on UDP {s.udp_bind}:{args.port or s.udp_port}{where}{db}", file=sys.stderr)
+        _say(f"Listening on UDP {s.udp_bind}:{args.port or s.udp_port}{where}{db}")
         if pipe.status_prefix:
-            print(pipe.status_prefix, file=sys.stderr)
+            _say(pipe.status_prefix)
     awake = None
     if s.keep_awake:
         from .power import KeepAwake
 
-        awake = KeepAwake()
+        awake = pipe.awake = KeepAwake()
         if not awake.start():
-            print(f"Can't keep the Mac awake: {awake.error}", file=sys.stderr)
+            _say(f"Can't keep the Mac awake: {awake.error}")
         elif pipe.renderer.fmt != "panel":
-            print("Keeping the Mac awake while running (display can still sleep)", file=sys.stderr)
+            _say("Keeping the Mac awake while running (display can still sleep)")
     tick = asyncio.create_task(pipe.ticker())
+    heartbeat = asyncio.create_task(_heartbeat(pipe)) if _SERVICE else None
     # SIGTERM (launchd, `kill`, `timeout`) should shut down as cleanly as Ctrl-C, so the
     # last batch is written rather than lost.
     import signal
@@ -146,6 +197,8 @@ async def _run(s: Settings, args) -> int:
         pass
     finally:
         tick.cancel()
+        if heartbeat:
+            heartbeat.cancel()
         transport.close()
         if modbus_task:
             modbus_task.cancel()
@@ -157,6 +210,8 @@ async def _run(s: Settings, args) -> int:
                 web_task.cancel()
         if rollup_task:
             rollup_task.cancel()
+        if backup_task:
+            backup_task.cancel()
         if writer_task:
             writer_task.cancel()
             await pipe.writer.close()  # final flush (spools if the database is down)
@@ -188,7 +243,8 @@ def _start_web(pipe: Pipeline, s: Settings, port: int):
             seed_from_db(trends, pipe.writer.conninfo)
         except Exception:
             pass  # sparklines just start empty
-    pipe.live = LiveState(hub=pipe.hub, settings=s, trends=trends, writer=pipe.writer, modbus=pipe.modbus)
+    pipe.live = LiveState(hub=pipe.hub, settings=s, trends=trends, writer=pipe.writer, modbus=pipe.modbus,
+                          pipeline=pipe)
     db = pipe.writer.conninfo if pipe.writer else None
     server = make_server(create_app(pipe.live, db=db), s.web_bind, port)
     task = asyncio.create_task(server.serve(sockets=[sock]))
@@ -202,15 +258,23 @@ def _prepare_database(s: Settings) -> str | None:
         inst = PgInstance.from_settings(s)
         if not inst.initialized:
             return f"no database yet. Create it with `solarmon db init`, or run with --no-db."
-        if inst.start():
-            print(f"Started database server ({inst.data_dir})", file=sys.stderr)
+        from .service import PG_LABEL, agent_status
+
+        if agent_status(PG_LABEL).loaded:
+            # launchd runs the database (`solarmon service install`): wait for it, never start our own
+            from .service import _wait_for_db
+
+            if not _wait_for_db(inst, timeout_s=60):
+                return "the database service isn't answering yet"
+        elif inst.start():
+            _say(f"Started database server ({inst.data_dir})")
         import psycopg
 
         from .db.migrate import migrate, sync_device_names
 
         with psycopg.connect(**inst.conninfo(), connect_timeout=10) as conn:
             for m in migrate(conn):
-                print(f"Applied migration {m.version:03d} {m.name}", file=sys.stderr)
+                _say(f"Applied migration {m.version:03d} {m.name}")
             sync_device_names(conn, s.device_names)
     except Exception as e:  # report, but keep collecting: the writer spools until the DB is back
         return f"database not ready: {e}"
@@ -218,13 +282,19 @@ def _prepare_database(s: Settings) -> str | None:
 
 
 def cmd_run(s: Settings, args) -> int:
+    global _SERVICE
+    if args.service:
+        _SERVICE = True
+        args.format = "log"
+        path = setup_logging(s)
+        _log.info("SolarMon %s starting as a service (log: %s)", __version__, path)
     if not args.no_db:
         problem = _prepare_database(s)
         if problem and "solarmon db init" in problem:
-            print(problem, file=sys.stderr)
+            _say(problem)
             return 1
         if problem:
-            print(f"Warning: {problem}\nData will be spooled to {s.spool_file} until it is available.", file=sys.stderr)
+            _say(f"Warning: {problem}\nData will be spooled to {s.spool_file} until it is available.")
     try:
         return asyncio.run(_run(s, args))
     except KeyboardInterrupt:
@@ -249,10 +319,17 @@ def cmd_db(s: Settings, args) -> int:
                 sync_device_names(conn, s.device_names)
             print(f"Ready: database '{inst.dbname}', schema version {applied[-1].version if applied else '?'}")
             print(f"Connect with: solarmon db psql")
-        elif action == "start":
-            print("started" if inst.start() else "already running")
-        elif action == "stop":
-            print("stopped" if inst.stop() else "not running")
+        elif action in ("start", "stop"):
+            from .service import PG_LABEL, agent_status
+
+            if agent_status(PG_LABEL).loaded:
+                print("The database is run by the SolarMon service (launchd); "
+                      "use `solarmon service uninstall` to take it back.", file=sys.stderr)
+                return 1
+            if action == "start":
+                print("started" if inst.start() else "already running")
+            else:
+                print("stopped" if inst.stop() else "not running")
         elif action == "migrate":
             inst.start()
             with psycopg.connect(**inst.conninfo()) as conn:
@@ -325,6 +402,41 @@ def _db_status(inst) -> int:
             "SELECT count(*) FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent WHERE p.relname = 'raw_packets'"
         ).fetchone()[0]
         print(f"partitions:  {parts} days")
+    return 0
+
+
+# ------------------------------------------------------------------ service
+def cmd_service(s: Settings, args) -> int:
+    from . import service as S
+
+    try:
+        if args.action == "install":
+            S.install(s)
+            print(f"SolarMon is running in the background and will start at every login.\n"
+                  f"Dashboard: http://localhost:{s.web_port} · log: {s.log_dir / 'solarmon.log'}")
+        elif args.action == "uninstall":
+            S.uninstall()
+            print("Background service removed. The database is stopped; `solarmon run` starts it again.")
+        elif args.action == "restart":
+            S.restart()
+            print("restarted")
+        elif args.action == "status":
+            for label in (S.PG_LABEL, S.LABEL):
+                st = S.agent_status(label)
+                if not st.loaded:
+                    print(f"{label:<26} {'installed but not loaded' if st.installed else 'not installed'}")
+                else:
+                    extra = f" (last exit {st.last_exit})" if st.last_exit and st.last_exit != "(never exited)" else ""
+                    print(f"{label:<26} {st.state or '?'}{f', pid {st.pid}' if st.pid else ''}{extra}")
+        elif args.action == "logs":
+            log = s.log_dir / "solarmon.log"
+            if not log.exists():
+                print(f"no log yet at {log}", file=sys.stderr)
+                return 1
+            os.execv("/usr/bin/tail", ["tail", "-n", "40", "-F", str(log)])
+    except S.ServiceError as e:
+        print(e, file=sys.stderr)
+        return 1
     return 0
 
 
@@ -426,6 +538,8 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--no-record", action="store_true", help="don't save raw datagrams")
     r.add_argument("--port", type=int, help="UDP port (default from config, 57027)")
     r.add_argument("--format", **fmt)
+    r.add_argument("--service", action="store_true",
+                   help="background mode (used by launchd): no terminal output, log to <home>/logs/solarmon.log")
     r.set_defaults(fn=cmd_run)
 
     rp = sub.add_parser("replay", help="replay a capture (.jsonl) or a prototype-format log")
@@ -458,6 +572,11 @@ def main(argv: list[str] | None = None) -> int:
     db.add_argument("--out", help="backup: folder to write to (default: <home>/backups)")
     db.set_defaults(fn=cmd_db)
 
+    sv = sub.add_parser("service", help="run SolarMon in the background at login (launchd)")
+    sv.add_argument("action", choices=["install", "uninstall", "status", "restart", "logs"],
+                    help="install: start now and at every login · uninstall · status · restart · "
+                    "logs: show the end of the log")
+    sv.set_defaults(fn=cmd_service)
     sub.add_parser("info", help="show paths and settings").set_defaults(fn=cmd_info)
 
     args = ap.parse_args(argv)
