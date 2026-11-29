@@ -422,9 +422,55 @@ Logs go to `~/Library/Application Support/SolarMon/logs/`: `solarmon.log` (servi
 | M3 ✅ | **Live dashboard** (done 2026-11-27) | Power-flow screen updates every second from the WebSocket, with stale detection |
 | M4 ✅ | **History, energy, events** (done 2026-11-29) | Charts, mode timeline, daily energy, event log; generator runs (run time, kWh, starts, battery at start/stop); daily data coverage; rollups and retention running |
 | M5 ✅ | **Run as a service** (done 2026-11-29) | launchd agents, nightly backups, System screen; survives reboot |
+| M6 | **Pi collector + cloud server** (planned 2026-11-29) | A Raspberry Pi at home collects the UDP stream and Modbus and forwards them to SolarMon on a small cloud server; no gaps through internet outages; dashboard reachable from your devices anywhere over Tailscale; the Mac is no longer needed |
+| Later | alerts (low SOC, errors, generator start) as macOS notifications or push; CSV export |
 
 **As built (M5):** `solarmon service install` sets up two launchd agents in `~/Library/LaunchAgents`: `local.solarmon.postgres` runs `postgres -D <data dir>` in the foreground (launchd owns and restarts it; `solarmon db start/stop` refuse while it does), and `local.solarmon` runs `solarmon run --service` (KeepAlive, restarted at most every 10 s, ProcessType Interactive so macOS doesn't throttle it). Both start at login; for the Mac to come back by itself after a power cut, turn on automatic login and "Start up automatically after a power failure". `solarmon run --service` logs to a rotating file instead of the terminal, waits for the database agent rather than starting its own server, and keeps the Mac awake. Nightly backups (`[backup] time`, default 03:30, newest 14 kept) run inside it with `pg_dump -Fc`; if the Mac was off at that time the backup runs as soon as it's back. `solarmon service status | restart | logs | uninstall` manage it.
-| Later | Mobile access (phones/tablets on the home network, with access hardening); alerts (low SOC, errors, generator start) as macOS notifications or push; CSV export |
+
+### 11.1 Milestone 6 plan: Raspberry Pi collector + cloud server
+
+**Why a collector at home.** The MATE3s only sends its UDP stream to an address on the home network, and Modbus must never be exposed to the internet (it accepts writes without authentication). Sending the UDP stream straight to a cloud server was considered and rejected: it is unencrypted and unauthenticated (anyone could read it or inject fake readings), the MATE3s probably sends to one address only (so there would be no local view), Modbus values would be lost, and every second of an internet outage would be gone for good. A Raspberry Pi at home fixes all of that and lets the Mac leave the loop.
+
+```
+MATE3s ──UDP──▶ Raspberry Pi (home, wired to the shop mesh node)     Cloud VM
+   ▲             solarmon edge                                         solarmon server
+   └──Modbus──── • receives the stream, polls Modbus every 5 s  ──▶    • ingest endpoint
+                 • durable on-disk queue (days of outage)      HTTPS    • PostgreSQL, rollups, backups
+                 • forwards batches every few seconds        over       • dashboard (all five screens)
+                 • optional minimal local live page         Tailscale
+```
+
+**Roles (one code base):**
+- `solarmon edge` (Pi): the existing UDP receiver and Modbus poller, plus a durable queue (SQLite or the existing JSONL spool) and a forwarder. It sends **raw** datagrams and Modbus readings, stamped with the Pi's receive time, so the server keeps one decoder and the full raw record, and late batches land at the right time. Inserts are already idempotent (`ON CONFLICT DO NOTHING`), so resending after a timeout is harmless. About 30 MB/day, so a week-long outage fits easily.
+- `solarmon server` (cloud): today's app with an authenticated ingest endpoint (`POST /api/ingest`, token per collector) feeding the existing pipeline (hub, writer, rollups, backups, web). The live view is driven by ingested batches, a few seconds behind real time.
+
+**Network and access:** Tailscale (free personal plan) joins the Pi, the cloud VM, the Mac and phones in one private network. Nothing listens on the public internet; ingest and the dashboard are only reachable on the tailnet. This also delivers the mobile access deferred in M3.
+
+**Hardware (approximate, late-2026 US prices, not yet checked against current listings):**
+
+| Item | Approx. |
+|---|---|
+| Raspberry Pi 4 or 5, 2–4 GB | $45–60 |
+| Power: official USB-C supply, or a 48 V → 5 V / 5 A DC converter running it off the battery bank | $10–20 |
+| Storage: high-endurance 32 GB microSD, or a small USB SSD (better for constant writes) | $12–30 |
+| Case with cooling | $8–15 |
+| Short Ethernet cable | $5 |
+| **One-time total** | **about $80–130** |
+| Cloud VM (provider not yet chosen; see below) | $0–5 / month |
+| Tailscale | free |
+
+A Pi Zero 2 W (~$15) was ruled out: Wi-Fi only, the same kind of link that causes today's stream pauses. The Pi draws about 3–5 W (30–45 kWh a year). Placing it in the shop on the mesh node's Ethernet port, with the MATE3s moved off its Wi-Fi dongle onto the same node, removes both known sources of gaps.
+
+**Work:**
+1. Split into `edge` and `server` roles; durable queue and forwarder on the edge; authenticated, idempotent ingest on the server.
+2. Linux packaging: systemd units instead of launchd for both roles; `PgInstance` already uses `initdb`/`pg_ctl`, which work on Linux; setup guides for Raspberry Pi OS Lite (64-bit) and the cloud VM.
+3. Tailscale setup on Pi, VM, Mac and phone.
+4. Move existing history to the cloud database (`pg_dump` / `pg_restore`), then point the MATE3s at the Pi.
+5. Optional: a minimal local live page on the Pi for when the internet is down.
+
+**Done when:** the MATE3s streams to the Pi; the cloud dashboard is live within a few seconds; unplugging the internet for an hour leaves no gap in History once it's back; Modbus values still arrive; the Mac can be switched off.
+
+**Still to decide:** the cloud provider (a quick look on 2026-11-29: Hetzner about $4–5/month was the cheapest paid option in most comparisons; Google's always-free e2-micro has 1 GB RAM / 30 GB disk; Oracle's always-free Arm tier was halved in 2026 and reclaims idle VMs); powering the Pi from the wall or the battery bank; whether to build the local fallback page.
 
 ---
 
