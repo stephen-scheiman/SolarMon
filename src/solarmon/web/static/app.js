@@ -209,7 +209,7 @@ function renderSolar(solar) {
     setBig(q(".pv-w"), q(".pv-unit"), c.pv_power_w);
     setText(q(".pv-detail"), `${c.pv_voltage_v} V × ${c.pv_current_a} A`);
     q(".charge-detail").replaceChildren(
-      "→ ", strong(`${num(c.charge_current_a, 1)} A`), ` · ${powerText(c.charge_power_w)} to battery`,
+      "→ ", strong(`${num(c.charge_current_a, 1)} A`), ` · ${powerText(c.charge_power_w)} to inverter`,
     );
     const ah = c.ah_today === null ? "" : ` · ${c.ah_today} Ah`;
     setText(q(".today"), `Today ${num(c.kwh_today, 1)} kWh${ah}${c.aux_active ? ` · AUX ${c.aux_mode} on` : ""}`);
@@ -435,6 +435,10 @@ function nodeEl(id) {
   return $(`node-${id}`);
 }
 
+function anchorV(el, side, box) {
+  const r = el.getBoundingClientRect();
+  return [r.left + r.width / 2 - box.left, (side === "bottom" ? r.bottom : r.top) - box.top];
+}
 function anchor(el, side, frac, box) {
   const r = el.getBoundingClientRect();
   const x = side === "right" ? r.right : r.left;
@@ -447,7 +451,7 @@ function wireEnds(flow, box, ccIndex, ccCount) {
   if (!from || !to || from.hidden || to.hidden || from.closest("[hidden]") || to.closest("[hidden]")) return null;
   switch (flow.id.startsWith("cc") ? "cc" : flow.id) {
     case "cc": return [anchor(from, "right", 0.5, box), anchor(to, "left", (ccIndex + 1) / (ccCount + 1), box)];
-    case "battery-inverter": return [anchor(from, "right", 0.5, box), anchor(to, "left", 0.5, box)];
+    case "inverter-battery": return [anchorV(from, "bottom", box), anchorV(to, "top", box), "v"];
     case "inverter-loads": return [anchor(from, "right", 0.7, box), anchor(to, "left", 0.5, box)];
     case "generator-inverter": return [anchor(from, "left", 0.5, box), anchor(to, "right", 0.3, box)];
     default: return null;
@@ -467,9 +471,14 @@ function layoutWires() {
   for (const flow of flows) {
     const ends = wireEnds(flow, box, ccFlows.indexOf(flow), ccFlows.length);
     if (!ends) continue;
-    const [[x1, y1], [x2, y2]] = ends;
-    const dx = Math.max(30, Math.abs(x2 - x1) / 2);
-    const d = `M ${x1} ${y1} C ${x1 + (x2 > x1 ? dx : -dx)} ${y1}, ${x2 + (x2 > x1 ? -dx : dx)} ${y2}, ${x2} ${y2}`;
+    const [[x1, y1], [x2, y2], dir] = ends;
+    let d;
+    if (dir === "v") {
+      d = `M ${x1} ${y1} L ${x2} ${y2}`;
+    } else {
+      const dx = Math.max(30, Math.abs(x2 - x1) / 2);
+      d = `M ${x1} ${y1} C ${x1 + (x2 > x1 ? dx : -dx)} ${y1}, ${x2 + (x2 > x1 ? -dx : dx)} ${y2}, ${x2} ${y2}`;
+    }
     const base = document.createElementNS(SVG_NS, "path");
     base.setAttribute("d", d);
     const dash = document.createElementNS(SVG_NS, "path");

@@ -232,17 +232,16 @@ def _flow(fid: str, src: str, dst: str, watts: float | None, kind: str, approx: 
 
 
 def _flows(solar: dict, battery: dict, inverter: dict, generator: dict) -> list[dict]:
+    # The charge controllers feed the Radian's DC side; the inverter is the hub between solar,
+    # battery, generator and loads.
     flows = [
-        _flow(f"cc{c['port']}-battery", f"cc{c['port']}", "battery", c["charge_power_w"] if c["online"] else 0, "solar")
+        _flow(f"cc{c['port']}-inverter", f"cc{c['port']}", "inverter", c["charge_power_w"] if c["online"] else 0, "solar")
         for c in solar["controllers"]
     ]
+    if battery.get("present") and battery.get("power_w") is not None:
+        # Measured by the battery shunt: positive = into the battery (charging), negative = out of it
+        flows.append(_flow("inverter-battery", "inverter", "battery", battery["power_w"], "dc"))
     if inverter.get("present"):
-        # DC drawn by the inverter = solar charge in - net into the battery (positive = DC → inverter).
-        if battery.get("present") and battery.get("power_w") is not None:
-            dc = solar["total_charge_w"] - battery["power_w"]
-        else:
-            dc = inverter["output_w"]
-        flows.append(_flow("battery-inverter", "battery", "inverter", dc, "dc", approx=True))
         flows.append(_flow("inverter-loads", "inverter", "loads", inverter["load_w"], "ac"))
         if generator.get("present"):
             flows.append(_flow("generator-inverter", "generator", "inverter", generator["power_w"], "generator"))

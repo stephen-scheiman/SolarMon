@@ -51,11 +51,12 @@ def test_view_solar_and_flows(settings):
     assert v["solar"]["total_pv_w"] == 1573
     assert v["solar"]["kwh_today"] == 1.3
     flows = {f["id"]: f for f in v["flows"]}
-    assert flows["cc2-battery"]["watts"] == 299 and flows["cc2-battery"]["kind"] == "solar"
+    # Charge controllers feed the inverter; the inverter-battery line is the shunt's measured power
+    assert flows["cc2-inverter"]["watts"] == 299 and flows["cc2-inverter"]["kind"] == "solar"
+    assert (flows["cc2-inverter"]["from"], flows["cc2-inverter"]["to"]) == ("cc2", "inverter")
     assert flows["inverter-loads"]["watts"] == 245
-    # DC to the inverter ≈ solar charge in − battery charge
-    assert flows["battery-inverter"]["watts"] == (299 + 1306) - round(22.1 * 53.4)
-    assert flows["battery-inverter"]["approx"] is True
+    assert flows["inverter-battery"]["watts"] == round(22.1 * 53.4)  # positive = charging
+    assert flows["inverter-battery"]["approx"] is False
     assert flows["generator-inverter"]["active"] is False
 
 

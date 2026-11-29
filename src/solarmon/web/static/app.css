@@ -96,13 +96,16 @@ main { padding: 8px clamp(16px, 3vw, 40px) 24px; max-width: 1500px; margin: 0 au
 .flow {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(230px, 1fr) minmax(270px, 1.12fr) minmax(270px, 1.12fr) minmax(220px, 0.95fr);
-  column-gap: clamp(44px, 5vw, 88px);
-  align-items: center;
+  /* solar → [inverter over battery] ← generator / → loads: the inverter is the hub */
+  grid-template-columns: minmax(240px, 1fr) minmax(320px, 1.25fr) minmax(230px, 1fr);
+  column-gap: clamp(56px, 6vw, 110px);
+  align-items: start;
   padding: 8px 0 28px;
 }
 .col { display: flex; flex-direction: column; gap: 22px; position: relative; z-index: 1; }
 .cc-list { display: flex; flex-direction: column; gap: 22px; }
+.col.center { gap: 64px; } /* room for the inverter ↔ battery line and its label */
+.col.right { padding-top: 40px; }
 
 .wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 0; }
 
@@ -111,6 +114,8 @@ main { padding: 8px clamp(16px, 3vw, 40px) 24px; max-width: 1500px; margin: 0 au
 @media (max-width: 1080px) {
   .flow { grid-template-columns: 1fr 1fr; row-gap: 22px; column-gap: 22px; align-items: stretch; }
   .wires { display: none; }
+  .col.center { gap: 22px; }
+  .col.right { padding-top: 0; }
   .lower { grid-template-columns: 1fr; }
 }
 @media (max-width: 640px) {
