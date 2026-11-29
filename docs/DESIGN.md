@@ -36,6 +36,8 @@ From the prototype's log (121 packets, 2026-08-08/09, kept as `tests/fixtures/so
 
 **Off-grid only.** The only AC source is a generator on the Radian's GEN (AC2) input; there is no grid connection. The UI labels the AC source "Generator" and hides grid and sell fields.
 
+**Generator auto start.** The generator is started automatically by the Radian's relay output (AGS). Misc bit 32 (relay on) is set while a start is requested: on 2026-11-29 Misc went from `076` to `108` (64 + 32 + 8 + 4) for the whole run, while the hand-started runs on 2026-11-27 left it at `076`. With `[system] generator_auto_start_relay = true` the generator card shows "Starting" (relay on, no AC yet), "Auto start" or "Manual start", and relay changes are logged as `generator_start` / `generator_stop` events. Bits 4 and 8 are set in every packet and aren't defined in the app note. The UDP stream carries **no AC frequency**; only the out-of-range warning bits (AC input freq high/low), which have stayed 0.
+
 **No battery temperature sensor.** The FNDC reports a constant `08` (−2 °C); this is not a real reading, so temperature is hidden and not stored (`[battery] temperature_sensor = false`).
 
 These installation facts live in `config.toml` (§5.4, `config.example.toml` in the repo), not in code: `[devices]` names, `[shunts]` roles, `[battery] capacity_ah`.

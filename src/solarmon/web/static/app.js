@@ -291,12 +291,15 @@ function renderGenerator(g) {
   const card = $("node-generator");
   card.hidden = !g.present;
   if (!g.present) return;
-  setBadge($("gen-status"), g.status, g.running ? "violet" : g.available ? "amber" : "");
+  setBadge($("gen-status"), g.status, g.running ? "violet" : (g.available || g.start_requested) ? "amber" : "");
   setBig($("gen-w"), $("gen-w-unit"), g.running ? g.power_w : 0);
+  const how = g.start === "auto" ? "Auto start" : g.start === "manual" ? "Manual start" : null;
   let sub;
-  if (g.running) sub = `${g.input_v} V in · charging ${num(g.charging_a, 0)} A`;
-  else if (g.available) sub = `${g.input_v} V present, not in use (${g.ac_mode})`;
-  else sub = "No AC on the generator input";
+  if (g.running) sub = `Output ${g.input_v} V · charging ${num(g.charging_a, 0)} A`;
+  else if (g.available) sub = `Output ${g.input_v} V, not accepted yet (${g.ac_mode})`;
+  else if (g.start_requested) sub = "Auto start requested, waiting for AC";
+  else sub = "No generator output";
+  if (how && (g.running || g.available)) sub = `${how} · ${sub}`;
   setText($("gen-sub"), sub);
 }
 

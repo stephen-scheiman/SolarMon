@@ -143,3 +143,35 @@ def test_websocket_sends_full_view_then_updates(settings):
         assert "trends" in first and first["battery"]["soc_pct"] == 47
         update = ws.receive_json()
         assert "trends" not in update and update["sample"]["values"]["soc"] == 47
+
+
+# Real packet from 2026-11-29: generator auto-started via the Radian relay (misc 108 = AC2 + relay), charging
+AUTO = (
+    "[0090EA-E0FC3F]<01,6,00,21,22,00,000,122,122,00,21,22,00,000,124,124,03,000,02,548,108,000>"
+    "<04,4,0990,0000,0001,02,00005,550,080,000,00,08>"
+)
+# Relay on, no AC yet (generator cranking / warming up)
+STARTING = "[0090EA-E0FC3F]<01,6,00,00,00,00,000,000,122,00,00,00,00,000,000,123,02,000,00,528,108,000>"
+
+
+def test_generator_auto_start(settings):
+    assert settings.generator_auto_start_relay is True
+    g = build_view(live_state(settings, AUTO), T0)["generator"]
+    assert g["running"] and g["start"] == "auto" and g["start_requested"]
+    s = build_view(live_state(settings, STARTING), T0)["generator"]
+    assert s["status"] == "Starting" and s["start_requested"] and not s["running"]
+    manual = build_view(live_state(settings, GEN), T0)["generator"]  # misc 076: relay off
+    assert manual["running"] and manual["start"] == "manual"
+    off = build_view(live_state(settings, LIVE), T0)["generator"]
+    assert off["start"] is None and off["status"] == "Off"
+    settings.generator_auto_start_relay = False
+    assert build_view(live_state(settings, AUTO), T0)["generator"]["start"] is None
+
+
+def test_generator_start_events():
+    hub = Hub(generator_relay=True)
+    hub.ingest(decode_packet(LIVE, T0))
+    ev = hub.ingest(decode_packet(STARTING, T0 + timedelta(seconds=1)))
+    assert [(e.kind, e.description.split(": ")[1]) for e in ev] == [("generator_start", "generator auto start requested")]
+    ev = hub.ingest(decode_packet(LIVE, T0 + timedelta(seconds=2)))
+    assert [e.kind for e in ev] == ["generator_stop"]

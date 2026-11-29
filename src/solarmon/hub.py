@@ -69,6 +69,7 @@ class Hub:
     stale_after: timedelta = timedelta(seconds=10)
     max_events: int = 500
     names: dict[int, str] = field(default_factory=dict)  # HUB port -> display name
+    generator_relay: bool = False  # the Radian relay output is the generator auto start
     # Devices already recorded (port -> device type), e.g. loaded from the database, so a
     # restart doesn't log them as newly detected.
     known_devices: dict[int, int] = field(default_factory=dict)
@@ -163,10 +164,19 @@ class Hub:
             + self._changed(prev, r, "ac_mode", "ac_mode_change", "AC input")
             + self._changed(prev, r, "active_ac_input", "ac_input_selected", "selected input")
             + self._changed(prev, r, "aux_output_on", "aux", "AUX output on")
-            + self._changed(prev, r, "relay_output_on", "relay", "relay output on")
+            + self._relay_events(prev, r)
             + self._bits(prev, r, "errors", "error", "error")
             + self._bits(prev, r, "warnings", "warning", "warning")
         )
+
+    def _relay_events(self, prev, r: InverterReading) -> list[Event]:
+        if not self.generator_relay:
+            return self._changed(prev, r, "relay_output_on", "relay", "relay output on")
+        if prev is None or prev.relay_output_on == r.relay_output_on:
+            return []
+        what = "generator auto start requested" if r.relay_output_on else "generator auto start released (stop)"
+        return [Event(r.received_at, r.port, "generator_start" if r.relay_output_on else "generator_stop",
+                      f"{self._label(r)}: {what}", "info")]
 
     def _cc_events(self, prev, r: ChargeControllerReading) -> list[Event]:
         return (

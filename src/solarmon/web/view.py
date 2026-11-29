@@ -193,6 +193,15 @@ def _generator(live: LiveState) -> dict:
     in_use = r.ac_mode_code == 2
     power = sum(l.buy_current_a * (v or l.output_v) for l, v in zip(r.legs, gen_v)) if in_use else 0
     status = {0: "Off", 1: "Connected, not in use", 2: "Running"}.get(r.ac_mode_code, r.ac_mode)
+    # With auto start wired to the Radian's relay, the relay output says whether a start is being requested
+    start = None
+    if live.settings.generator_auto_start_relay and r.relay_output_on is not None:
+        if r.relay_output_on:
+            start = "auto"
+            if r.ac_mode_code == 0:
+                status = "Starting"
+        elif r.ac_mode_code in (1, 2):
+            start = "manual"
     return {
         "present": True,
         "label": "Generator" if not live.settings.has_grid else "AC input",
@@ -200,6 +209,8 @@ def _generator(live: LiveState) -> dict:
         "ac_mode": r.ac_mode,
         "running": in_use,
         "available": r.ac_mode_code in (1, 2),
+        "start": start,
+        "start_requested": bool(start == "auto"),
         "input_v": input_v,
         "power_w": round(power),
         "charging_a": round(sum(l.charger_current_a for l in r.legs), 1),

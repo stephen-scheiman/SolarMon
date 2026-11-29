@@ -10,6 +10,7 @@ port = 57027          # must match the MATE3s "Data Stream" port
 
 [system]
 grid = false          # off-grid: the only AC source is a generator on the GEN input
+generator_auto_start_relay = true  # the Radian's relay output starts the generator automatically
 
 # Display names by HUB port
 [devices]

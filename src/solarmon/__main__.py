@@ -65,7 +65,8 @@ class Pipeline:
 
 
 def _make_pipeline(s: Settings, fmt: str, record: bool) -> Pipeline:
-    hub = Hub(stale_after=timedelta(seconds=s.stale_after_s), names=s.device_names)
+    hub = Hub(stale_after=timedelta(seconds=s.stale_after_s), names=s.device_names,
+              generator_relay=s.generator_auto_start_relay)
     return Pipeline(hub, Renderer(fmt, settings=s), RawRecorder(s.raw_dir) if record else None)
 
 
