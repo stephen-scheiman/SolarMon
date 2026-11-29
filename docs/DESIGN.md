@@ -222,7 +222,10 @@ The full definition is [`src/solarmon/db/migrations/001_init.sql`](../src/solarm
 
 Views: `v_devices`, `v_latest_inverter`, `v_latest_charge_controllers`, `v_latest_battery`, `v_battery_today`, `v_solar_daily`, `v_recent_events`. For example, `SELECT * FROM v_latest_charge_controllers;` shows each controller's current reading under its name.
 
-Rollups (`readings_1min`, `daily_summary`) arrive in M4.
+Rollups (`readings_1min`, `daily_summary`) arrive in M4. Planned additions (2026-11-29):
+
+- **Generator runs** (`generator_runs`): one row per run, from AGS start (relay on) or first AC on the GEN input, to the relay releasing or AC going away. It records start/stop times, how it started (auto via relay, or manual), run time, kWh delivered (integrated from current drawn per leg × GEN voltage), and battery voltage and SOC at start and at stop. `daily_summary` gets generator run hours, kWh and number of starts.
+- **Data coverage**: `daily_summary` gets the seconds with data out of the seconds in the day (`coverage_pct`), plus the number and total length of stream pauses. This shows whether keeping the Mac awake and fixing the MATE3s's network link are working.
 
 ### 5.3 Volume and retention
 - About 3 device rows per second, roughly 260k rows/day, about 30–40 MB/day including indexes.
@@ -280,10 +283,14 @@ Why the browser rather than a native Python GUI: animated SVG power-flow diagram
 - Time-range picker (1 h, 24 h, 7 d, 30 d, custom).
 - Stacked synchronized charts: PV power and charge power; battery SOC and voltage; inverter load per leg; battery current.
 - The mode timeline sits as a colored band under the charts, so you can see when the controller went Bulk → Absorb → Float.
+- Generator power is its own line, and generator runs are shaded on the timeline band (auto and manual starts marked differently).
+- Gaps in the data (Mac asleep, stream paused) are drawn as gaps, never interpolated.
 
 **3. Energy**
 - Daily bars: PV harvest (CC daily kWh), battery net in/out (FNDC), load energy (integrated).
 - Calendar heat-map of daily harvest.
+- **Generator**: daily run hours, kWh delivered and number of starts, with a list of runs showing battery voltage and SOC at each start and stop (useful for tuning the AGS settings and estimating fuel use).
+- **Data coverage**: percentage of seconds captured each day, with stream pauses counted, so gaps in the history can be told apart from real events.
 
 **4. Events**
 - Filterable log of mode changes, errors and warnings, with decoded descriptions and durations.
@@ -390,7 +397,7 @@ Logs go to `~/Library/Application Support/SolarMon/logs/` (the PostgreSQL server
 | M1 ✅ | **Decoder + capture** (done 2026-11-27) | `solarmon run --no-db` prints decoded readings from the live stream; decoder tests pass; raw packets are recorded to a file for replay |
 | M2 ✅ | **Own Postgres + storage** (done 2026-11-27) | `solarmon db init` creates the cluster; migrations run; live data lands in readable tables; spool-on-failure works |
 | M3 ✅ | **Live dashboard** (done 2026-11-27) | Power-flow screen updates every second from the WebSocket, with stale detection |
-| M4 | **History, energy, events** | Charts, mode timeline, daily energy, event log; rollups and retention running |
+| M4 | **History, energy, events** | Charts, mode timeline, daily energy, event log; generator runs (run time, kWh, starts, battery at start/stop); daily data coverage; rollups and retention running |
 | M5 | **Run as a service** | launchd agents, nightly backups, System screen; survives reboot |
 | Later | Mobile access (phones/tablets on the home network, with access hardening); alerts (low SOC, errors, generator start) as macOS notifications or push; CSV export |
 
