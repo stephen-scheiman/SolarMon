@@ -180,16 +180,27 @@ body.stale .card { opacity: 0.55; }
 .solar-total-w { font-size: 1.35rem; font-weight: 680; }
 
 /* ------------------------------------------------------------- battery */
-.soc { position: relative; width: min(190px, 70%); margin: 6px auto 10px; aspect-ratio: 1; }
-.ring { width: 100%; height: 100%; transform: rotate(-90deg); }
-.ring circle { fill: none; stroke-width: 10; }
-.ring .track { stroke: var(--line); }
-.ring .fill { stroke: var(--battery); stroke-linecap: round; stroke-dasharray: 0 400; transition: stroke-dasharray 0.8s ease, stroke 0.4s; }
-.ring .fill.mid { stroke: var(--warn); }
-.ring .fill.low { stroke: var(--danger); }
-.soc-text { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
-.soc-text .big { font-size: 2.7rem; }
-.soc-text small { color: var(--muted); font-size: 0.78rem; }
+/* Battery cell with a "waterline" at the state of charge */
+/* The battery grows to fill whatever height the card is stretched to (the grid row) */
+.card.battery { display: flex; flex-direction: column; }
+.soc { position: relative; flex: 1 1 auto; min-height: 230px; max-height: 460px; margin: 4px 0 14px; container-type: size; }
+.cell { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.cell .shell { fill: none; stroke: var(--muted); stroke-opacity: 0.55; stroke-width: 4; }
+.cell .terminal { fill: var(--muted); fill-opacity: 0.55; }
+.cell .ticks line { stroke: var(--muted); stroke-opacity: 0.35; stroke-width: 1.5; }
+.cell .water { color: var(--battery); transform: translateY(170px); transition: transform 0.9s ease, color 0.4s; }
+.cell .water.mid { color: var(--warn); }
+.cell .water.low { color: var(--danger); }
+.cell .wave { fill: currentColor; animation: wave 7s linear infinite; }
+.cell .wave.back { opacity: 0.35; animation-duration: 11s; animation-direction: reverse; }
+.cell .wave.front { opacity: 0.8; }
+.cell .water.flowing .wave { animation-duration: 3s; }
+.cell .water.flowing .wave.back { animation-duration: 4.5s; }
+@keyframes wave { from { transform: translateX(0); } to { transform: translateX(40px); } }
+.soc-text { position: absolute; inset: 12% 0 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-shadow: 0 0 8px var(--panel-solid), 0 0 2px var(--panel-solid); }
+.soc-text .big { font-size: clamp(2.4rem, 12cqh, 4rem); }
+.soc-text .unit { font-size: clamp(0.9rem, 4cqh, 1.4rem); }
+.soc-text small { color: var(--text); font-size: clamp(0.72rem, 3.2cqh, 0.95rem); opacity: 0.8; }
 
 .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }
 .stats > div { display: flex; flex-direction: column; }
@@ -237,11 +248,11 @@ body.stale .card { opacity: 0.55; }
 .flow-label.idle { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
-  .pill-live .dot { animation: none; }
+  .pill-live .dot, .cell .wave { animation: none; }
 }
 
 /* --------------------------------------------------------------- lower */
-.event-list { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow: auto; }
+.event-list { list-style: none; margin: 0; padding: 0; max-height: 520px; overflow: auto; }
 .event-list li { display: grid; grid-template-columns: max-content 10px 1fr; gap: 10px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--border); font-size: 0.9rem; }
 .event-list li:first-child { border-top: 0; }
 .event-list time { color: var(--muted); font-size: 0.82rem; }

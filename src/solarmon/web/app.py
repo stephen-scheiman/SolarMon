@@ -26,6 +26,14 @@ def create_app(live: LiveState, tick_s: float = 1.0) -> FastAPI:
     app = FastAPI(title="SolarMon", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
+    @app.middleware("http")
+    async def revalidate_static(request, call_next):
+        # Browsers otherwise keep serving an old app.css/app.js after an update
+        response = await call_next(request)
+        if request.url.path.startswith("/static/"):
+            response.headers.update(NO_CACHE)
+        return response
+
     def now() -> datetime:
         return datetime.now(timezone.utc)
 

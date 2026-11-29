@@ -234,11 +234,13 @@ function renderBattery(b) {
   setBadge($("bat-state"), st ? st[0].toUpperCase() + st.slice(1) : "", st === "charging" ? "green" : st === "discharging" ? "amber" : "");
   const soc = b.soc_pct;
   setText($("soc"), soc === null ? "–" : String(soc));
-  const ring = $("soc-ring");
-  const circ = 2 * Math.PI * 52;
-  ring.style.strokeDasharray = `${(circ * (soc ?? 0)) / 100} ${circ}`;
-  ring.classList.toggle("low", soc !== null && soc < 20);
-  ring.classList.toggle("mid", soc !== null && soc >= 20 && soc < 40);
+  // Waterline: the cell's inside runs from y=22 (full) to y=168 (empty); the wave crest sits ~3 units above the line
+  const water = $("soc-water");
+  const level = Math.max(0, Math.min(100, soc ?? 0));
+  water.style.transform = soc === null ? "translateY(170px)" : `translateY(${168 - 146 * level / 100}px)`;
+  water.classList.toggle("low", soc !== null && soc < 20);
+  water.classList.toggle("mid", soc !== null && soc >= 20 && soc < 40);
+  water.classList.toggle("flowing", st === "charging" || st === "discharging");
 
   setText($("bat-v"), `${num(b.voltage_v, 1)} V`);
   const band = $("bat-band");
@@ -250,7 +252,6 @@ function renderBattery(b) {
   setText($("bat-eta"), b.eta || "");
   card.classList.toggle("offline", !b.online);
   card.classList.toggle("has-error", !!(b.band && (b.band.key === "critical" || b.band.key === "over")));
-  sparkline($("spark-soc"), state.trends.soc, { min: 0, max: 100 });
   sparkline($("spark-battery"), state.trends.battery_w, { zero: true });
 }
 

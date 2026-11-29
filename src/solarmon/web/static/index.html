@@ -35,9 +35,17 @@
       <article class="card battery" id="node-battery">
         <header><span class="kicker">Battery<span class="chem" id="bat-chem"></span></span><span class="badge" id="bat-state"></span></header>
         <div class="soc">
-          <svg viewBox="0 0 120 120" class="ring" aria-hidden="true">
-            <circle class="track" cx="60" cy="60" r="52"/>
-            <circle class="fill" id="soc-ring" cx="60" cy="60" r="52"/>
+          <svg viewBox="0 0 120 180" class="cell" aria-hidden="true">
+            <defs><clipPath id="cell-inside"><rect x="20" y="22" width="80" height="146" rx="9"/></clipPath></defs>
+            <rect class="terminal" x="44" y="3" width="32" height="13" rx="3.5"/>
+            <rect class="shell" x="14" y="16" width="92" height="158" rx="15"/>
+            <g clip-path="url(#cell-inside)">
+              <g class="water" id="soc-water">
+                <path class="wave back" d="M-40 0 Q-30 -3.5 -20 0 T0 0 T20 0 T40 0 T60 0 T80 0 T100 0 T120 0 T140 0 T160 0 V170 H-40 Z"/>
+                <path class="wave front" d="M-40 0 Q-30 -3.5 -20 0 T0 0 T20 0 T40 0 T60 0 T80 0 T100 0 T120 0 T140 0 T160 0 V170 H-40 Z"/>
+              </g>
+            </g>
+            <g class="ticks"><line x1="20" x2="30" y1="58.5" y2="58.5"/><line x1="20" x2="30" y1="95" y2="95"/><line x1="20" x2="30" y1="131.5" y2="131.5"/></g>
           </svg>
           <div class="soc-text">
             <div><span id="soc" class="big">–</span><span class="unit">%</span></div>
@@ -51,7 +59,6 @@
           <div><span class="label">Stored</span><span class="value" id="bat-ah">–</span></div>
         </div>
         <p class="eta" id="bat-eta"></p>
-        <div class="spark-wrap"><span class="spark-label">SOC, 15 min</span><svg class="spark battery-c" id="spark-soc"></svg></div>
       </article>
 
       <article class="card inverter" id="node-inverter">

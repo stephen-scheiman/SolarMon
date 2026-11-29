@@ -12,6 +12,7 @@ from ..hub import Hub
 from .trends import Trends
 
 FLOW_THRESHOLD_W = 5  # below this a line is drawn idle
+RECENT_EVENTS = 50  # newest events sent to the dashboard (the card scrolls past ~16)
 
 
 @dataclass
@@ -270,7 +271,7 @@ def build_view(live: LiveState, now: datetime, include_trends: bool = False) -> 
             "legs": [{"name": l["name"], "load_w": l["load_w"], "output_v": l["output_v"]} for l in inverter.get("legs", [])],
         },
         "flows": _flows(solar, battery, inverter, generator),
-        "events": [e.to_dict() for e in reversed(list(live.hub.events)[-12:])],
+        "events": [e.to_dict() for e in reversed(list(live.hub.events)[-RECENT_EVENTS:])],
         "sample": {"t": live.last_sample_at.timestamp(), "values": live.last_sample} if live.last_sample_at else None,
     }
     if include_trends:

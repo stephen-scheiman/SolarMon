@@ -130,7 +130,8 @@ def test_page_static_and_snapshot(settings):
     page = client.get("/")
     assert page.status_code == 200 and "SolarMon" in page.text and "/static/app.js" in page.text
     assert client.get("/static/app.js").status_code == 200
-    assert client.get("/static/app.css").status_code == 200
+    css = client.get("/static/app.css")
+    assert css.status_code == 200 and "no-cache" in css.headers["cache-control"]
     snap = client.get("/api/live").json()
     assert snap["solar"]["controllers"][0]["name"] == "Shop Panels"
     assert "soc" in snap["trends"]
