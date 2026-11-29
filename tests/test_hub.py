@@ -141,3 +141,23 @@ def test_device_missing_after_stream_resumes_gets_its_own_event():
         hub.ingest(pkt(t, with_cc=False))
         ev += hub.check_stale(T0 + timedelta(seconds=t))
     assert [(e.kind, e.port) for e in ev] == [("device_offline", 2)]
+
+
+def test_collector_mode_ignores_link_delays_but_not_missing_devices():
+    hub = Hub(stale_after=timedelta(seconds=10), wall_clock_events=False)
+    hub.ingest(pkt(0))
+    # the collector's link is down for 5 minutes: devices grey out, nothing is logged
+    assert stale_ticks(hub, 1, 300) == []
+    assert all(not d.online for d in hub.devices.values())
+    # the buffered seconds then arrive in a burst: no gap in packet time, so no pause event
+    ev = []
+    for t in range(1, 300):
+        ev += hub.ingest(pkt(t))
+    assert ev == [] and all(d.online for d in hub.devices.values())
+    # a controller that really disappears while the others keep reporting is still logged
+    for t in range(300, 315):
+        hub.ingest(pkt(t, with_cc=False))
+    ev = hub.check_stale(T0 + timedelta(seconds=316))
+    assert [(e.kind, e.port) for e in ev] == [("device_offline", 2)]
+    # and a real gap in the MATE3s stream (packet time) is still one pause event
+    assert kinds(hub.ingest(pkt(340))) == ["stream_paused", "device_online"]  # the controller is back too

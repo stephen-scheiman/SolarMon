@@ -682,7 +682,8 @@ async function loadSystem() {
       ["Decode errors", String(st.decode_errors)],
     ], live ? ["Receiving", "green"] : ["No data", "red"]),
     kv("Background service", [
-      ["Running as", sv.launchd ? "launchd agent (starts at login)" : "a terminal or session (stops when it closes)"],
+      ["Running as", sv.launchd ? (sv.manager === "systemd" ? "systemd service (starts at boot)" : "launchd agent (starts at login)")
+        : "a terminal or session (stops when it closes)"],
       ["Process", `pid ${sv.pid}`], ["Up for", sv.uptime_s === null ? "–" : fmtDuration(sv.uptime_s)],
       ["Keeping the Mac awake", sv.keep_awake ? "Yes" : "No"], ["Log file", sv.log_file],
     ], sv.launchd ? ["Service", "green"] : ["Manual", "amber"]),
@@ -702,6 +703,14 @@ async function loadSystem() {
   cards.push(mb ? kv("Modbus (SunSpec)", [
     ["MATE3s", mb.host || "?"], ["Status", mb.text], ["Polling", `every ${mb.interval_s} s, read-only`],
   ], mb.ok ? ["OK", "green"] : ["Problem", "red"]) : kv("Modbus (SunSpec)", [["Status", "off ([modbus] enabled = false)"]]));
+  for (const c of d.collectors || []) {
+    cards.push(kv(`Collector "${c.name}"`, [
+      ["Last batch", ago(c.last_batch_at)],
+      ["Data is behind by", c.behind_s === null ? "–" : c.behind_s < 10 ? "under 10 s (live)" : fmtDuration(c.behind_s)],
+      ["Received", `${c.items.toLocaleString()} items in ${c.batches.toLocaleString()} batches`],
+      ["Duplicates skipped", c.skipped.toLocaleString()],
+    ], c.online ? ["Connected", "green"] : ["Offline", "red"]));
+  }
   cards.push(kv("Storage", [
     ["Disk free", sto.disk_free_bytes ? `${bytes(sto.disk_free_bytes)} of ${bytes(sto.disk_total_bytes)}` : "–"],
     ["SolarMon folder", sto.home], ["Settings", sto.config], ["Logs", sto.logs],

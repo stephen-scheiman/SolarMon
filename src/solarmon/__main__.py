@@ -38,12 +38,22 @@ class Pipeline:
         self.modbus = None  # modbus.ModbusPoller when Modbus polling is on
         self.backup = None  # db.backup.BackupJob when the database is on
         self.awake = None  # power.KeepAwake
+        self.ingestor = None  # ingest.Ingestor on a server fed by a collector
+        self.status_prefix: str | None = None
         self.started_at = datetime.now(timezone.utc)
+
+    def add_events(self, events) -> None:
+        """Events that don't come from a packet (e.g. a collector going quiet)."""
+        if not events:
+            return
+        self.hub.events.extend(events)
+        if self.writer:
+            self.writer.submit_events(events)
+        self.renderer.on_events(events)
 
     def handle_modbus(self, reading) -> None:
         if self.writer:
             self.writer.submit_modbus(reading)
-        self.status_prefix: str | None = None
 
     def handle(self, raw: RawDatagram) -> None:
         if self.recorder:
@@ -68,6 +78,8 @@ class Pipeline:
             await asyncio.sleep(1)
             now = datetime.now(timezone.utc)
             events = self.hub.check_stale(now)
+            if self.ingestor is not None:
+                self.add_events(self.ingestor.check(now))
             if self.writer:
                 self.writer.submit_events(events)
             self.renderer.on_events(events)
@@ -103,7 +115,7 @@ def setup_logging(s: Settings) -> Path:
     root = logging.getLogger()
     root.setLevel(logging.INFO)
     root.addHandler(handler)
-    for noisy in ("uvicorn", "uvicorn.error", "uvicorn.access", "psycopg"):
+    for noisy in ("uvicorn", "uvicorn.error", "uvicorn.access", "psycopg", "httpx", "httpcore"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     return path
 
@@ -125,14 +137,24 @@ async def _heartbeat(pipe: "Pipeline", every_s: float = 900) -> None:
 
 async def _run(s: Settings, args) -> int:
     queue: asyncio.Queue[RawDatagram] = asyncio.Queue()
-    try:
-        transport = await start_receiver(s.udp_bind, args.port or s.udp_port, queue)
-    except OSError as e:
-        if e.errno == errno.EADDRINUSE:
-            _say(f"UDP port {args.port or s.udp_port} is already in use (is another solarmon already running?)")
-            return 1
-        raise
+    transport = None
+    if s.udp_enabled:
+        try:
+            transport = await start_receiver(s.udp_bind, args.port or s.udp_port, queue)
+        except OSError as e:
+            if e.errno == errno.EADDRINUSE:
+                _say(f"UDP port {args.port or s.udp_port} is already in use (is another solarmon already running?)")
+                return 1
+            raise
     pipe = _make_pipeline(s, args.format, record=not args.no_record)
+    if s.ingest_tokens:
+        from .ingest import Ingestor
+
+        pipe.ingestor = Ingestor(s.ingest_tokens, pipe)
+        if not s.udp_enabled:
+            # Fed only by a collector: a wall-clock silence is its link, not the MATE3s
+            pipe.hub.wall_clock_events = False
+            pipe.modbus = pipe.ingestor.modbus
     writer_task = rollup_task = backup_task = None
     if not args.no_db:
         from .db.writer import DbWriter
@@ -170,11 +192,14 @@ async def _run(s: Settings, args) -> int:
     if pipe.renderer.fmt != "panel":
         where = f", recording to {s.raw_dir}" if pipe.recorder else ""
         db = f", writing to database {s.db_name}" if pipe.writer else ""
-        _say(f"Listening on UDP {s.udp_bind}:{args.port or s.udp_port}{where}{db}")
+        src = f"Listening on UDP {s.udp_bind}:{args.port or s.udp_port}" if transport else "UDP off"
+        if pipe.ingestor:
+            src += f"; accepting collectors ({', '.join(s.ingest_tokens)}) at /api/ingest"
+        _say(f"{src}{where}{db}")
         if pipe.status_prefix:
             _say(pipe.status_prefix)
     awake = None
-    if s.keep_awake:
+    if s.keep_awake and sys.platform == "darwin":
         from .power import KeepAwake
 
         awake = pipe.awake = KeepAwake()
@@ -199,7 +224,8 @@ async def _run(s: Settings, args) -> int:
         tick.cancel()
         if heartbeat:
             heartbeat.cancel()
-        transport.close()
+        if transport is not None:
+            transport.close()
         if modbus_task:
             modbus_task.cancel()
         if web_server is not None:
@@ -258,10 +284,10 @@ def _prepare_database(s: Settings) -> str | None:
         inst = PgInstance.from_settings(s)
         if not inst.initialized:
             return f"no database yet. Create it with `solarmon db init`, or run with --no-db."
-        from .service import PG_LABEL, agent_status
+        from .service import manages_database
 
-        if agent_status(PG_LABEL).loaded:
-            # launchd runs the database (`solarmon service install`): wait for it, never start our own
+        if manages_database(inst):
+            # the service manager runs the database (`solarmon service install`): wait for it, never start our own
             from .service import _wait_for_db
 
             if not _wait_for_db(inst, timeout_s=60):
@@ -320,10 +346,10 @@ def cmd_db(s: Settings, args) -> int:
             print(f"Ready: database '{inst.dbname}', schema version {applied[-1].version if applied else '?'}")
             print(f"Connect with: solarmon db psql")
         elif action in ("start", "stop"):
-            from .service import PG_LABEL, agent_status
+            from .service import manages_database
 
-            if agent_status(PG_LABEL).loaded:
-                print("The database is run by the SolarMon service (launchd); "
+            if manages_database(inst):
+                print("The database is run by the SolarMon service; "
                       "use `solarmon service uninstall` to take it back.", file=sys.stderr)
                 return 1
             if action == "start":
@@ -405,15 +431,46 @@ def _db_status(inst) -> int:
     return 0
 
 
+# --------------------------------------------------------------------- edge
+def cmd_edge(s: Settings, args) -> int:
+    """Collector mode: receive the stream (and Modbus) at home, buffer, forward to the server."""
+    global _SERVICE
+    from .edge import run_edge
+
+    if args.service:
+        _SERVICE = True
+        path = setup_logging(s)
+        _log.info("SolarMon %s collector starting as a service (log: %s)", __version__, path)
+    else:
+        logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+        for noisy in ("httpx", "httpcore"):  # one line per request otherwise
+            logging.getLogger(noisy).setLevel(logging.WARNING)
+    try:
+        return asyncio.run(run_edge(s, args.port, say=_say))
+    except KeyboardInterrupt:
+        return 0
+
+
+def cmd_token(s: Settings, args) -> int:
+    import secrets
+
+    print(secrets.token_urlsafe(32))
+    return 0
+
+
 # ------------------------------------------------------------------ service
 def cmd_service(s: Settings, args) -> int:
     from . import service as S
 
     try:
         if args.action == "install":
-            S.install(s)
-            print(f"SolarMon is running in the background and will start at every login.\n"
-                  f"Dashboard: http://localhost:{s.web_port} · log: {s.log_dir / 'solarmon.log'}")
+            S.install(s, args.role)
+            when = "at boot" if S.LINUX else "at every login"
+            what = "The collector" if args.role == "edge" else "SolarMon"
+            print(f"{what} is running in the background and will start {when}.")
+            if args.role != "edge":
+                print(f"Dashboard: http://localhost:{s.web_port}")
+            print(f"Log: {s.log_dir / 'solarmon.log'}")
         elif args.action == "uninstall":
             S.uninstall()
             print("Background service removed. The database is stopped; `solarmon run` starts it again.")
@@ -421,13 +478,15 @@ def cmd_service(s: Settings, args) -> int:
             S.restart()
             print("restarted")
         elif args.action == "status":
-            for label in (S.PG_LABEL, S.LABEL):
+            labels = S.installed_labels() or S.labels_for("server")
+            for label in labels:
                 st = S.agent_status(label)
                 if not st.loaded:
-                    print(f"{label:<26} {'installed but not loaded' if st.installed else 'not installed'}")
+                    print(f"{st.name:<26} {'installed but not running' if st.installed else 'not installed'}")
                 else:
-                    extra = f" (last exit {st.last_exit})" if st.last_exit and st.last_exit != "(never exited)" else ""
-                    print(f"{label:<26} {st.state or '?'}{f', pid {st.pid}' if st.pid else ''}{extra}")
+                    ex = st.last_exit
+                    extra = f" (last exit {ex})" if ex and ex not in ("(never exited)", "0") else ""
+                    print(f"{st.name:<26} {st.state or '?'}{f', pid {st.pid}' if st.pid else ''}{extra}")
         elif args.action == "logs":
             log = s.log_dir / "solarmon.log"
             if not log.exists():
@@ -572,10 +631,18 @@ def main(argv: list[str] | None = None) -> int:
     db.add_argument("--out", help="backup: folder to write to (default: <home>/backups)")
     db.set_defaults(fn=cmd_db)
 
+    e = sub.add_parser("edge", help="collector mode: receive at home, buffer, forward to a SolarMon server")
+    e.add_argument("--port", type=int, help="UDP port (default from config, 57027)")
+    e.add_argument("--service", action="store_true", help="background mode: log to <home>/logs/solarmon.log")
+    e.set_defaults(fn=cmd_edge)
+    sub.add_parser("token", help="print a new random collector token").set_defaults(fn=cmd_token)
+
     sv = sub.add_parser("service", help="run SolarMon in the background at login (launchd)")
     sv.add_argument("action", choices=["install", "uninstall", "status", "restart", "logs"],
-                    help="install: start now and at every login · uninstall · status · restart · "
+                    help="install: start now and at every login/boot · uninstall · status · restart · "
                     "logs: show the end of the log")
+    sv.add_argument("--role", choices=["server", "edge"], default="server",
+                    help="install: server (database + dashboard; default) or edge (the collector at home)")
     sv.set_defaults(fn=cmd_service)
     sub.add_parser("info", help="show paths and settings").set_defaults(fn=cmd_info)
 

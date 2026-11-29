@@ -10,6 +10,7 @@ from __future__ import annotations
 import getpass
 import os
 import shutil
+import sys
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,13 +33,20 @@ def find_bin_dir(configured: Path | None = None) -> Path:
         if not (configured / "pg_ctl").exists():
             raise InstanceError(f"pg_ctl not found in configured bin_dir {configured}")
         return configured
-    for c in HOMEBREW_CANDIDATES:
+    # Debian / Raspberry Pi OS keep the server tools out of PATH, one folder per version
+    debian = sorted(Path("/usr/lib/postgresql").glob("*/bin"), key=lambda p: _version(p.parent.name), reverse=True)
+    for c in HOMEBREW_CANDIDATES + debian:
         if (c / "pg_ctl").exists():
             return c
     found = shutil.which("pg_ctl")
     if found:
         return Path(found).parent
-    raise InstanceError("PostgreSQL server tools not found. Install them with: brew install postgresql@18")
+    hint = "brew install postgresql@18" if sys.platform == "darwin" else "sudo apt install postgresql"
+    raise InstanceError(f"PostgreSQL server tools not found. Install them with: {hint}")
+
+
+def _version(name: str) -> tuple:
+    return tuple(int(x) for x in name.split(".") if x.isdigit())
 
 
 @dataclass

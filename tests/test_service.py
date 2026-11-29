@@ -120,3 +120,14 @@ def test_system_api(instance, settings, conn):
     assert d["database"]["reachable"] and d["database"]["schema_version"] == 3
     assert d["backups"]["keep"] == settings.backup_keep and d["modbus"] is None
     assert d["storage"]["disk_free_bytes"] > 0
+
+
+def test_pipeline_without_web_or_modbus_handles_packets():
+    # regression: status_prefix used to be set in handle_modbus, so a pipeline that never
+    # saw a Modbus reading or a dashboard crashed on its first packet
+    from solarmon.__main__ import _make_pipeline
+    from solarmon.capture import RawDatagram
+
+    pipe = _make_pipeline(Settings(), "log", record=False)
+    pipe.handle(RawDatagram(datetime.now(timezone.utc), "192.168.68.101", LIVE))
+    assert pipe.hub.data_packets == 1

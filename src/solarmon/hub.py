@@ -100,6 +100,10 @@ class Hub:
     # offline + one online event per device. A pause longer than this also gets a
     # "stopped" event while it is still going on.
     long_pause: timedelta = timedelta(seconds=60)
+    # False on a cloud server fed by a collector: a wall-clock silence there usually means the
+    # collector's internet link is down (its buffered data arrives later), so the stale check
+    # still greys out devices but logs nothing; pauses are judged from packet times instead.
+    wall_clock_events: bool = True
     _paused_ports: set[int] = field(default_factory=set)  # marked offline by a stream pause
     _stop_reported: bool = False
     _resumed_at: datetime | None = None
@@ -222,28 +226,51 @@ class Hub:
 
     # ------------------------------------------------------------- staleness
     def check_stale(self, now: datetime) -> list[Event]:
+        if not self.wall_clock_events:
+            return self._check_stale_packet_clock(now)
         ev = []
         silent = self.last_packet_at is not None and now - self.last_packet_at > self.stale_after
         for s in self.devices.values():
             if s.online and now - s.last_seen > self.stale_after:
                 s.online = False
-                if silent:
+                if silent or not self.wall_clock_events:
                     self._paused_ports.add(s.port)  # reported once, as a stream pause
                 else:
                     secs = int((now - s.last_seen).total_seconds())
                     ev.append(Event(now, s.port, "device_offline", f"{self._label(s.latest)}: no data for {secs} s", "warning"))
-        if silent and not self._stop_reported and now - self.last_packet_at >= self.long_pause:
+        if (self.wall_clock_events and silent and not self._stop_reported
+                and now - self.last_packet_at >= self.long_pause):
             self._stop_reported = True
             ev.append(Event(now, None, "stream_stopped",
                             f"Data stream stopped: no data from any device for {format_duration(now - self.last_packet_at)}",
                             "warning"))
         # A device that was in a stream pause but didn't come back with the others
-        if not silent and self._paused_ports and self._resumed_at and now - self._resumed_at > self.stale_after:
+        if (self.wall_clock_events and not silent and self._paused_ports and self._resumed_at
+                and now - self._resumed_at > self.stale_after):
             for port in sorted(self._paused_ports):
                 s = self.devices[port]
                 secs = int((now - s.last_seen).total_seconds())
                 ev.append(Event(now, port, "device_offline", f"{self._label(s.latest)}: no data for {secs} s", "warning"))
             self._paused_ports.clear()
+        self.events.extend(ev)
+        return ev
+
+    def _check_stale_packet_clock(self, now: datetime) -> list[Event]:
+        """Collector mode: a device missing while other packets keep arriving is really offline
+        (logged); the whole feed being behind the wall clock is the collector's link (not logged,
+        but devices are greyed out until data arrives)."""
+        ev = []
+        ref = self.last_packet_at
+        for s in self.devices.values():
+            if not s.online:
+                continue
+            if ref is not None and ref - s.last_seen > self.stale_after:
+                s.online = False
+                secs = int((ref - s.last_seen).total_seconds())
+                ev.append(Event(ref, s.port, "device_offline", f"{self._label(s.latest)}: no data for {secs} s", "warning"))
+            elif now - s.last_seen > self.stale_after:
+                s.online = False
+                self._paused_ports.add(s.port)
         self.events.extend(ev)
         return ev
 

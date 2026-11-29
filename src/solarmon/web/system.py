@@ -28,7 +28,7 @@ async def system_info(live: LiveState, db: dict | None) -> dict:
             "last_seen": _iso(d.last_seen), "age_s": round((now - d.last_seen).total_seconds(), 1),
         })
 
-    from ..service import under_launchd
+    from ..service import LINUX, under_service_manager
 
     awake = getattr(pipe, "awake", None)
     started = getattr(pipe, "started_at", None)
@@ -43,7 +43,8 @@ async def system_info(live: LiveState, db: dict | None) -> dict:
         },
         "devices": devices,
         "service": {
-            "launchd": under_launchd(), "pid": os.getpid(), "started_at": _iso(started),
+            "launchd": under_service_manager(), "manager": "systemd" if LINUX else "launchd",
+            "pid": os.getpid(), "started_at": _iso(started),
             "uptime_s": round((now - started).total_seconds()) if started else None,
             "keep_awake": bool(awake and awake.active), "log_file": str(s.log_dir / "solarmon.log"),
         },
@@ -52,6 +53,7 @@ async def system_info(live: LiveState, db: dict | None) -> dict:
             "host": s.modbus_host or hub.source_ip, "readings": live.modbus.stats.readings,
             "interval_s": s.modbus_interval_s,
         },
+        "collectors": pipe.ingestor.describe(now) if getattr(pipe, "ingestor", None) else None,
         "backups": None,
         "database": None,
         "storage": {"home": str(s.home), "config": str(s.config_file), "logs": str(s.log_dir)},

@@ -64,6 +64,18 @@ Backups run nightly at 03:30 (`[backup]` in config.toml) and the newest 14 are k
 
 To stop using the service and go back to running `solarmon run` yourself: `solarmon service uninstall`.
 
+## Collector + server (milestone 6)
+
+SolarMon can also run split in two: a **collector** at home (`solarmon edge`, e.g. on a Raspberry Pi) that receives the stream, buffers it on disk and forwards it, and a **server** elsewhere (`solarmon run` with `[udp] enabled = false` and `[ingest] tokens`) that stores it and serves the dashboard. Nothing is lost while the internet is down; the backlog is sent when it comes back. See [docs/RASPBERRY_PI.md](docs/RASPBERRY_PI.md) and the commented sections at the end of [config.example.toml](config.example.toml).
+
+```bash
+solarmon token                              # a new collector token (put it in both configs)
+solarmon edge                               # run the collector in the foreground
+solarmon service install --role edge        # run it in the background (systemd on Linux, launchd on macOS)
+```
+
+To move existing history to a new server: `solarmon db backup` here, then on the server `pg_restore --clean --if-exists -h <home>/run -p 5433 -d solarmon <dump>`.
+
 ## Tests
 
 ```bash

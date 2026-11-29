@@ -58,3 +58,22 @@ host = "192.168.68.101"   # the MATE3s (leave out to use the address the UDP str
 [backup]
 time = "03:30"        # local time; if the Mac was off then, it backs up as soon as it's running
 keep = 14             # newest backups to keep
+
+# ---------------------------------------------------------------------------
+# Milestone 6: a collector at home forwarding to a SolarMon server elsewhere.
+# Generate a token with `solarmon token` and use the same one on both sides.
+
+# On the SERVER (cloud): accept collectors, and don't listen for UDP yourself
+# [udp]
+# enabled = false
+# [ingest]
+# tokens = { pi = "paste-token-here" }
+
+# On the COLLECTOR (Raspberry Pi at home): run `solarmon edge` (or
+# `solarmon service install --role edge`). It receives the MATE3s stream (and
+# Modbus, if [modbus] is on), buffers to disk and forwards to the server.
+# [edge]
+# server_url = "http://solarmon-cloud:8080"   # the server's Tailscale name or address
+# token = "paste-token-here"
+# name = "pi"
+# batch_interval_s = 2

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import uvicorn
 import psycopg
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -93,6 +93,28 @@ def create_app(live: LiveState, tick_s: float = 1.0, db: dict | None = None) -> 
             return await H.events(need_db(), limit, before_id, group, severity, port, q)
         except psycopg.Error as e:
             raise HTTPException(503, f"database unavailable: {e}") from None
+
+    @app.post("/api/ingest")
+    async def api_ingest(request: Request) -> dict:
+        """Batches from a collector (`solarmon edge`). See ingest.py."""
+        from ..ingest import IngestError
+
+        ing = getattr(live.pipeline, "ingestor", None)
+        if ing is None:
+            raise HTTPException(404, "this server doesn't accept collectors ([ingest] tokens not set)")
+        name = ing.authenticate(request.headers.get("authorization"))
+        if name is None:
+            raise HTTPException(401, "unknown collector token")
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(400, "bad batch: not JSON") from None
+        if not isinstance(body, dict):
+            raise HTTPException(400, "bad batch: expected an object")
+        try:
+            return ing.accept(name, body.get("items", []))
+        except IngestError as e:
+            raise HTTPException(400, f"bad batch: {e}") from None
 
     @app.get("/api/system")
     async def api_system() -> dict:

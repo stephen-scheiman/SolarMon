@@ -7,12 +7,17 @@ code. See config.example.toml in the repository.
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from datetime import time
 from pathlib import Path
 
-DEFAULT_HOME = Path.home() / "Library" / "Application Support" / "SolarMon"
+# macOS: ~/Library/Application Support/SolarMon; Linux (Raspberry Pi, cloud server): ~/.local/share/solarmon
+DEFAULT_HOME = (
+    Path.home() / "Library" / "Application Support" / "SolarMon" if sys.platform == "darwin"
+    else Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "solarmon"
+)
 UNUSED = {"", "unused", "none", "off"}
 
 
@@ -20,6 +25,7 @@ UNUSED = {"", "unused", "none", "off"}
 class Settings:
     home: Path = DEFAULT_HOME  # must NOT be inside iCloud Drive (holds the database)
     udp_bind: str = "0.0.0.0"
+    udp_enabled: bool = True  # False on a cloud server fed by a collector
     udp_port: int = 57027
     stale_after_s: float = 10.0
     # Installation
@@ -47,6 +53,12 @@ class Settings:
     backup_time: time = time(3, 30)  # nightly backup at or after this local time
     backup_keep: int = 14  # newest dumps to keep
     modbus_enabled: bool = False
+    ingest_tokens: dict[str, str] = field(default_factory=dict)  # server: collector name -> token
+    edge_server_url: str | None = None  # collector: where to send, e.g. http://solarmon-cloud:8080
+    edge_token: str | None = None
+    edge_name: str = "pi"
+    edge_batch_interval_s: float = 2.0
+    edge_max_batch: int = 1000
     modbus_host: str | None = None  # None: the address the UDP stream comes from
     modbus_port: int = 502
     modbus_unit: int = 1
@@ -86,6 +98,7 @@ def apply_config(s: Settings, data: dict) -> Settings:
     udp = data.get("udp", {})
     s.udp_bind = udp.get("bind", s.udp_bind)
     s.udp_port = int(udp.get("port", s.udp_port))
+    s.udp_enabled = bool(udp.get("enabled", s.udp_enabled))
     s.stale_after_s = float(data.get("stale_after_s", s.stale_after_s))
 
     s.device_names = {int(port): str(name) for port, name in data.get("devices", {}).items()}
@@ -130,6 +143,14 @@ def apply_config(s: Settings, data: dict) -> Settings:
         h, m = str(bk["time"]).split(":")
         s.backup_time = time(int(h), int(m))
     s.backup_keep = int(bk.get("keep", s.backup_keep))
+
+    s.ingest_tokens = {str(k): str(v) for k, v in data.get("ingest", {}).get("tokens", {}).items()}
+    edge = data.get("edge", {})
+    s.edge_server_url = str(edge["server_url"]).rstrip("/") if edge.get("server_url") else s.edge_server_url
+    s.edge_token = str(edge["token"]) if edge.get("token") else s.edge_token
+    s.edge_name = str(edge.get("name", s.edge_name))
+    s.edge_batch_interval_s = float(edge.get("batch_interval_s", s.edge_batch_interval_s))
+    s.edge_max_batch = int(edge.get("max_batch", s.edge_max_batch))
 
     mb = data.get("modbus", {})
     s.modbus_enabled = bool(mb.get("enabled", s.modbus_enabled))
