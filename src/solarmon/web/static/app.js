@@ -261,8 +261,30 @@ function renderInverter(inv) {
   if (!inv.present) return;
   setText($("inv-name"), inv.name === "Radian" ? "Radian inverter" : inv.name);
   setBadge($("inv-mode"), inv.online ? inv.mode : "Offline", inv.online ? modeClass(inv.mode) : "red");
-  setBig($("inv-load"), $("inv-load-unit"), inv.load_w);
-  const rows = inv.legs.map((l) => [l.name, `${l.output_v} V`, `${num(l.inverter_current_a, 0)} A`, powerText(l.load_w)]);
+  const input = inv.input || { total_w: 0, solar_w: 0, generator_w: 0, battery_w: 0 };
+  setBig($("inv-in"), $("inv-in-unit"), input.total_w);
+  const src = [["solar", "Solar", input.solar_w], ["gen", "Generator", input.generator_w], ["battery", "Battery", input.battery_w]];
+  const srcKey = JSON.stringify(src);
+  const sources = $("inv-sources");
+  if (sources.dataset.key !== srcKey) {
+    sources.dataset.key = srcKey;
+    sources.replaceChildren(
+      ...src.map(([cls, name, w]) => {
+        const s = document.createElement("span");
+        s.className = `src s-${cls}${w ? "" : " zero"}`;
+        const b = document.createElement("strong");
+        b.textContent = powerText(w);
+        s.append(`${name} `, b);
+        return s;
+      }),
+    );
+  }
+  // Input side per leg: AC input voltage, current taken from it, charger current, and inverting (DC → AC) current
+  setText($("inv-in-col"), state.view && state.view.system && !state.view.system.off_grid ? "AC in" : "Gen in");
+  const amps = (a) => `${num(a, 0)} A`;
+  const rows = inv.legs.map((l) => [
+    l.name, l.input_v ? `${l.input_v} V` : "–", amps(l.buy_current_a), amps(l.charger_current_a), amps(l.inverter_current_a),
+  ]);
   const key = JSON.stringify(rows);
   const tbody = $("inv-legs");
   if (tbody.dataset.key !== key) {

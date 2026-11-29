@@ -167,6 +167,8 @@ def _inverter(live: LiveState) -> dict:
             {
                 "name": leg.name,
                 "output_v": leg.output_v,
+                # AC input side: the GEN input on a Radian (the only AC source off-grid)
+                "input_v": leg.gen_input_v if leg.gen_input_v is not None else leg.grid_input_v,
                 "inverter_current_a": leg.inverter_current_a,
                 "charger_current_a": leg.charger_current_a,
                 "buy_current_a": leg.buy_current_a,
@@ -248,11 +250,28 @@ def _flows(solar: dict, battery: dict, inverter: dict, generator: dict) -> list[
     return flows
 
 
+def _inverter_input(solar: dict, battery: dict, generator: dict) -> dict:
+    """Power flowing into the inverter from each source. The battery counts only while it is
+    discharging; while charging it is a destination, not a source."""
+    solar_w = solar.get("total_charge_w") or 0
+    gen_w = generator.get("power_w", 0) if generator.get("running") else 0
+    bat_w = battery.get("power_w") if battery.get("present") else None
+    from_battery = max(0, -bat_w) if bat_w is not None else 0
+    return {
+        "total_w": round(solar_w + gen_w + from_battery),
+        "solar_w": round(solar_w),
+        "generator_w": round(gen_w),
+        "battery_w": round(from_battery),
+    }
+
+
 def build_view(live: LiveState, now: datetime, include_trends: bool = False) -> dict:
     solar = _solar(live)
     battery = _battery(live)
     inverter = _inverter(live)
     generator = _generator(live)
+    if inverter.get("present"):
+        inverter["input"] = _inverter_input(solar, battery, generator)
     view = {
         "status": _status(live, now),
         "system": {

@@ -275,3 +275,12 @@ body.stale .card { opacity: 0.55; }
   max-width: 1500px; margin: 0 auto;
 }
 .footer .db-bad { color: var(--danger); font-weight: 600; }
+
+/* Inverter card: where the input comes from */
+.sources { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: -4px 0 10px; font-size: 0.85rem; color: var(--muted); }
+.sources .src::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: currentColor; }
+.sources .src strong { color: var(--text); font-weight: 600; }
+.sources .src.s-solar::before { background: var(--solar); }
+.sources .src.s-gen::before { background: var(--gen); }
+.sources .src.s-battery::before { background: var(--battery); }
+.sources .src.zero { opacity: 0.5; }

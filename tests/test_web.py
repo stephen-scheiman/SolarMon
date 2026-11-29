@@ -177,3 +177,23 @@ def test_generator_start_events():
     assert [(e.kind, e.description.split(": ")[1]) for e in ev] == [("generator_start", "generator auto start requested")]
     ev = hub.ingest(decode_packet(LIVE, T0 + timedelta(seconds=2)))
     assert [e.kind for e in ev] == ["generator_stop"]
+
+
+def test_inverter_input_breakdown(settings):
+    # LIVE: solar charging 299 + 1306 W, battery charging (not a source), generator off
+    inp = build_view(live_state(settings, LIVE), T0)["inverter"]["input"]
+    assert inp == {"total_w": 1605, "solar_w": 1605, "generator_w": 0, "battery_w": 0}
+    # GEN: no controllers in the packet, generator running, battery charging
+    g = build_view(live_state(settings, GEN), T0)
+    assert g["inverter"]["input"]["generator_w"] == g["generator"]["power_w"]
+    assert g["inverter"]["input"]["total_w"] == g["generator"]["power_w"]
+    # Discharging battery (negative shunt current) counts as input
+    night = "[0090EA-E0FC3F]<01,6,10,00,00,00,000,000,122,10,00,00,00,000,000,123,02,000,00,528,076,000><04,4,0200,0002,0002,08,00039,520,047,000,08,08>"
+    inp = build_view(live_state(settings, night), T0)["inverter"]["input"]
+    assert inp["battery_w"] == round(20.0 * 52.0) and inp["total_w"] == inp["battery_w"]
+
+
+def test_inverter_legs_show_input_side(settings):
+    legs = build_view(live_state(settings, GEN), T0)["inverter"]["legs"]
+    assert [(l["input_v"], l["buy_current_a"], l["charger_current_a"]) for l in legs] == [(240, 8, 5), (241, 8, 5)]
+    assert [l["input_v"] for l in build_view(live_state(settings, LIVE), T0)["inverter"]["legs"]] == [0, 0]
