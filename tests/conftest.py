@@ -14,7 +14,7 @@ from solarmon.db.migrate import migrate
 TABLES = (
     "raw_packets, inverter_readings, charge_controller_readings, battery_monitor_readings, battery_monitor_daily, "
     "events, inverter_1min, charge_controller_1min, battery_monitor_1min, solar_daily, generator_runs, "
-    "daily_summary, inverter_modbus_readings, inverter_modbus_1min, weather_model, weather_station, devices"
+    "daily_summary, inverter_modbus_readings, inverter_modbus_1min, weather_model, weather_station, solar_conditions_daily, array_performance_daily, devices"
 )
 
 

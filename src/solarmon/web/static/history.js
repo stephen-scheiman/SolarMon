@@ -453,6 +453,7 @@ function barChart(box, cfg) {
     for (const s of cfg.stacks) { const v = s.values[i] || 0; if (v >= 0) up += v; else down += v; }
     hi = Math.max(hi, up); lo = Math.min(lo, down);
   }
+  if (cfg.dots) for (const dsr of cfg.dots) for (const v of dsr.values) if (v !== null && v !== undefined) { hi = Math.max(hi, v); lo = Math.min(lo, v); }
   if (cfg.max !== undefined) hi = cfg.max;
   if (hi === lo) hi = lo + 1;
   const ticks = niceTicks(lo, hi);
@@ -541,6 +542,7 @@ function drawEnergy() {
     days: iso, fmt: (v) => `${v.toFixed(2)} kWh per sun hour`, tick: (v) => `${v}`, height: 170,
     stacks: E.controllers.map((c, k) => ({ name: c.name, color: CC_COLORS[k % CC_COLORS.length], values: days.map((d) => perSun(d, d.controllers[String(c.port)])) })),
   });
+  drawPerformance(E, iso);
   barChart($("e-battery"), {
     days: iso, fmt: (v) => kwh(Math.abs(v)), tick: (v) => `${v}`, height: 170,
     stacks: [
@@ -619,6 +621,58 @@ function drawRuns(runs) {
   ));
 }
 
+function drawPerformance(E, iso) {
+  const days = E.days, ccs = E.controllers, L = E.learning || { needed_days: 3, arrays: {} };
+  const notes = ccs.map((c) => {
+    const a = L.arrays[String(c.port)] || { clear_days: 0 };
+    return a.clear_days >= L.needed_days ? `${c.name}: baseline from ${a.clear_days} clear days`
+      : `${c.name}: learning (${a.clear_days} of ${L.needed_days} clear days with the battery not full)`;
+  });
+  setText($("e-perf-note"), `${notes.join(" · ")}. Days with clouds or a full battery (controllers throttling) aren't judged.`);
+  const judged = (d, c) => { const p = d.performance[String(c.port)]; return p && d.conditions && d.conditions.clear && p.performance_pct !== null ? p.performance_pct : null; };
+  if (!days.some((d) => ccs.some((c) => judged(d, c) !== null))) {
+    $("e-perf").replaceChildren(el("p", { class: "sub", text: `Nothing to judge yet in this range. Each array needs ${L.needed_days} clear days with the battery not full to learn its normal output; after that, every clear day is scored here (100% = normal).` }));
+    return drawPeer(E, iso, L);
+  }
+  barChart($("e-perf"), {
+    days: iso, fmt: (v) => `${v.toFixed(0)}%`, tick: (v) => `${v}%`, height: 170, stacks: [],
+    dots: [{ name: "100% = normal", color: COLORS.muted, values: days.map((d) => (ccs.some((c) => judged(d, c) !== null) ? 100 : null)) },
+      ...ccs.map((c, k) => ({ name: c.name, color: CC_COLORS[k % CC_COLORS.length], values: days.map((d) => judged(d, c)) }))],
+  });
+  drawPeer(E, iso, L);
+}
+
+function drawPeer(E, iso, L) {
+  const days = E.days, ccs = E.controllers;
+  if (ccs.length >= 2) {
+    const [a, b] = ccs;
+    setText($("e-peer-title"), `${a.name} vs. ${b.name}, per day (${a.name} kWh ÷ ${b.name} kWh)`);
+    const base = days.map((d) => d.performance[String(a.port)]?.peer_baseline ?? null);
+    const known = base.some((v) => v !== null);
+    setText($("e-peer-note"), known ? "Bars: each day. Marks: the usual ratio on clear days. A lasting gap points at one array (dirt, shade, a fault)."
+      : `Bars: each day. The usual ratio appears after ${L.needed_days} clear days with the battery not full; cloudy days vary more because the arrays face different ways.`);
+    barChart($("e-peer"), {
+      days: iso, fmt: (v) => v.toFixed(2), tick: (v) => `${v}`, height: 150,
+      stacks: [{ name: `${a.name} ÷ ${b.name}`, color: CC_COLORS[0], values: days.map((d) => d.performance[String(a.port)]?.peer_ratio ?? null) }],
+      dots: known ? [{ name: "Usual on clear days", color: COLORS.ac, values: base }] : [],
+    });
+  }
+}
+
+function dayPerformance(d, controllers) {
+  if (!d.conditions) return "–";
+  const c = d.conditions;
+  const sky = c.clearness === null ? "" : `${c.clear ? "clear" : "cloudy"} (${Math.round(c.clearness * 100)}% of a clear sky)`;
+  const arr = controllers.map((cc) => {
+    const p = d.performance[String(cc.port)];
+    if (!p) return null;
+    if (p.curtailed_pct !== null && p.curtailed_pct > 10) return `${cc.name}: battery full ${p.curtailed_pct.toFixed(0)}% of daylight`;
+    if (p.performance_pct !== null && c.clear) return `${cc.name} ${p.performance_pct.toFixed(0)}%`;
+    return null;
+  }).filter(Boolean);
+  return [sky, ...arr].filter(Boolean).join(" · ") || "–";
+}
+
 function dayWeather(d) {
   const parts = [];
   if (d.air_min_c !== null) parts.push(`${Math.round(toF(d.air_min_c))}–${Math.round(toF(d.air_max_c))} °F${d.air_source === "model" ? " (modeled)" : ""}`);
@@ -634,13 +688,14 @@ function drawDayTable(days, controllers) {
     kwh(d.solar_kwh),
     d.sun_kwh_m2 === null ? "–" : `${d.sun_kwh_m2.toFixed(1)} h${d.sun_source === "station" ? " measured" : ""}${d.cloud_pct === null ? "" : ` · ${d.cloud_pct}% cloud`}`,
     dayWeather(d),
+    dayPerformance(d, controllers),
     kwh(d.load_kwh), `${kwh(d.battery_in_kwh)} / ${kwh(d.battery_out_kwh)}`,
     d.soc_min === null ? "–" : `${d.soc_min}–${d.soc_max}%`,
     d.battery_min_v === null ? "–" : `${d.battery_min_v.toFixed(1)}–${d.battery_max_v.toFixed(1)} V`,
     d.generator_starts ? `${d.generator_hours.toFixed(1)} h · ${kwh(d.generator_kwh)} · ${d.generator_starts}×` : "–",
     d.coverage_pct === null ? "–" : `${d.coverage_pct.toFixed(0)}%${d.pauses ? ` · ${d.pauses} pauses` : ""}`,
   ]);
-  $("e-table").replaceChildren(table(["Day", "Solar", "Sun", "Weather", "Loads", "Battery in / out", "SOC", "Voltage", "Generator", "Captured"], rows));
+  $("e-table").replaceChildren(table(["Day", "Solar", "Sun", "Weather", "Performance", "Loads", "Battery in / out", "SOC", "Voltage", "Generator", "Captured"], rows));
 }
 
 // ------------------------------------------------------------------ events

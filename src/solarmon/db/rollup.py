@@ -432,7 +432,10 @@ def rollup_all(conn: psycopg.Connection, settings: Settings, now: datetime | Non
     days = days_to_summarize(conn, today)
     for d in days:
         update_day(conn, d, now)
-    return {"minute_rows": minutes, "generator_runs": runs, "days": len(days)}
+    from ..performance import all_days, update_performance
+
+    perf = update_performance(conn, settings, all_days(conn), now)
+    return {"minute_rows": minutes, "generator_runs": runs, "days": len(days), "performance_days": perf}
 
 
 @dataclass
@@ -453,6 +456,8 @@ class RollupJob:
         self._caught_up = False
         self._last_day: date | None = None
         self._last_retention: datetime | None = None
+        self._last_perf: datetime | None = None
+        self._last_perf_all: datetime | None = None
 
     async def run(self) -> None:
         while True:
@@ -488,12 +493,26 @@ class RollupJob:
                 update_day(conn, self._last_day, now)  # finish yesterday
             update_day(conn, today, now)
         self._last_day = today
+        self._performance(conn, now, today)
         if self._last_retention is None or now - self._last_retention >= timedelta(hours=1):
             dropped = apply_retention(conn, self.settings, today)
             self.stats.dropped_partitions += len(dropped)
             if dropped:
                 log.info("retention: dropped %s", ", ".join(dropped))
             self._last_retention = now
+
+    def _performance(self, conn: psycopg.Connection, now: datetime, today: date) -> None:
+        """Daily performance: the last 3 days every 15 minutes, everything hourly (weather arrives late)."""
+        if self.settings.site_latitude is None:
+            return
+        from ..performance import all_days, update_performance
+
+        if self._last_perf_all is None or now - self._last_perf_all >= timedelta(hours=1):
+            update_performance(conn, self.settings, all_days(conn), now)
+            self._last_perf_all = self._last_perf = now
+        elif now - self._last_perf >= timedelta(minutes=15):
+            update_performance(conn, self.settings, [today - timedelta(days=i) for i in range(3)], now)
+            self._last_perf = now
 
     def describe(self) -> str:
         if self.stats.last_error:

@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 import psycopg
 
 from ..config import Settings
+from ..performance import BASELINE_MIN_DAYS
 
 STEPS_S = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400]
 RANGES = {"1h": 3600, "6h": 6 * 3600, "24h": 86400, "7d": 7 * 86400, "30d": 30 * 86400, "90d": 90 * 86400}
@@ -291,6 +292,16 @@ async def energy(conninfo: dict, days: int, today: date | None = None) -> dict:
         wx = await (await conn.execute(
             "SELECT day, sun_kwh_m2, intervals, daylight_cloud_pct, air_temp_min_c, air_temp_max_c "
             "FROM weather_daily WHERE day >= %s", (since,))).fetchall()
+        conds = await (await conn.execute(
+            "SELECT day, clear_sky_kwh_m2, clearness, is_clear, complete FROM solar_conditions_daily WHERE day >= %s",
+            (since,))).fetchall()
+        perf = await (await conn.execute(
+            "SELECT day, port, curtailed_pct, yield_kwh_per_sun, baseline_yield, baseline_days, expected_kwh, "
+            "performance_pct, peer_ratio, peer_baseline, eligible FROM array_performance_daily WHERE day >= %s",
+            (since,))).fetchall()
+        learned = await (await conn.execute(
+            "SELECT port, count(*) FILTER (WHERE eligible), max(day) FILTER (WHERE eligible) FROM array_performance_daily "
+            "WHERE day > current_date - 45 GROUP BY port")).fetchall()
         sx = await (await conn.execute(
             "SELECT day, temp_min_c, temp_max_c, rain_mm, wind_hi_ms, sun_kwh_m2, sun_coverage_pct, pm2p5_avg_ugm3, "
             "pm2p5_max_ugm3 FROM weather_station_daily WHERE day >= %s", (since,))).fetchall()
@@ -307,6 +318,14 @@ async def energy(conninfo: dict, days: int, today: date | None = None) -> dict:
         by_day.setdefault(d, {})[str(port)] = _num(kwh, 1)
     weather = {d: (sk, iv, cl, tmin, tmax) for d, sk, iv, cl, tmin, tmax in wx}
     station = {r[0]: r[1:] for r in sx}
+    cond_by_day = {d: {"clear_sky_kwh_m2": _num(cs, 2), "clearness": _num(c, 2), "clear": ic, "complete": cp}
+                   for d, cs, c, ic, cp in conds}
+    perf_by_day: dict = {}
+    for d, port, cur, y, by, bd, ek, pp, pr, pb, el in perf:
+        perf_by_day.setdefault(d, {})[str(port)] = {
+            "curtailed_pct": _num(cur, 1), "yield": _num(y, 2), "baseline_yield": _num(by, 2), "baseline_days": bd,
+            "expected_kwh": _num(ek, 1), "performance_pct": _num(pp, 1), "peer_ratio": _num(pr, 2),
+            "peer_baseline": _num(pb, 2), "eligible": el}
     out_days = [
         {
             "day": d.isoformat(), "solar_kwh": _num(s, 2), "controllers": by_day.get(d, {}),
@@ -315,6 +334,7 @@ async def energy(conninfo: dict, days: int, today: date | None = None) -> dict:
             "battery_max_v": _num(vmax, 1), "generator_hours": round(gs / 3600, 2), "generator_kwh": _num(gk, 2),
             "generator_starts": gst, "coverage_pct": _num(cov, 1), "pauses": pz, "pause_s": pzs, "complete": comp,
             **_day_weather(weather.get(d), station.get(d)),
+            "conditions": cond_by_day.get(d), "performance": perf_by_day.get(d, {}),
         }
         for d, s, bi, bo, lk, lp, smin, smax, vmin, vmax, gs, gk, gst, cov, pz, pzs, comp in rows
     ]
@@ -322,6 +342,10 @@ async def energy(conninfo: dict, days: int, today: date | None = None) -> dict:
         "days": out_days,
         "controllers": [{"port": p_, "name": n} for p_, n in names.items()],
         "year": [{"day": d.isoformat(), "solar_kwh": _num(k, 2)} for d, k in year],
+        "learning": {
+            "needed_days": BASELINE_MIN_DAYS,
+            "arrays": {str(p_): {"clear_days": n, "last_clear_day": last.isoformat() if last else None} for p_, n, last in learned},
+        },
         "runs": [
             {
                 "started_at": a.isoformat(), "stopped_at": b.isoformat() if b else None, "kind": k, "run_s": rs,
