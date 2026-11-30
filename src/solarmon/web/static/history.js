@@ -225,7 +225,7 @@ function hoverLine(chart, i) {
   }
 }
 function lastIndex(series, n) {
-  for (let i = n - 1; i >= 0; i--) if (series.some((s) => s.values[i] !== null)) return i;
+  for (let i = n - 1; i >= 0; i--) if (series.some((s) => !s.legendOnly && s.values[i] !== null && s.values[i] !== undefined)) return i;
   return null;
 }
 
@@ -367,6 +367,8 @@ async function loadHistory() {
   buildHistoryCharts(span);
 }
 
+function has(arr) { return !!arr && arr.some((v) => v !== null && v !== undefined); }
+
 function buildHistoryCharts() {
   const d = H.data, s = d.series;
   const box = $("h-charts");
@@ -377,10 +379,11 @@ function buildHistoryCharts() {
   const hasGen = s.gen_w.some((v) => v) || d.bands.generator.length;
   H.charts = [
     lineChart(box, { title: "Solar", fmt: W, tick: WT, min: 0, series: [{ name: "Total", values: s.solar_w, color: COLORS.solar, width: 2.2, area: true }, ...ccSeries] }),
-    ...(s.sun_wm2 && s.sun_wm2.some((v) => v !== null) ? [lineChart(box, {
-      title: "Sunlight on a level surface (modeled by Open-Meteo)", fmt: (v) => `${Math.round(v)} W/m²`, tick: (v) => `${v}`, min: 0,
-      series: [{ name: "Sunlight", values: s.sun_wm2, color: COLORS.sun, width: 2, area: true },
-        { name: "Air", values: (s.air_temp_c || []).map(() => null), color: COLORS.muted, width: 0, legendOnly: (s.air_temp_c || []).map((c) => (c === null ? null : `${Math.round(toF(c))} °F`)) }],
+    ...(has(s.sun_wm2) || has(s.sun_measured_wm2) ? [lineChart(box, {
+      title: has(s.sun_measured_wm2) ? "Sunlight on a level surface" : "Sunlight on a level surface (modeled by Open-Meteo)",
+      fmt: (v) => `${Math.round(v)} W/m²`, tick: (v) => `${v}`, min: 0,
+      series: [{ name: has(s.sun_measured_wm2) ? "Modeled" : "Sunlight", values: s.sun_wm2 || [], color: COLORS.sun, width: 2, area: true },
+        ...(has(s.sun_measured_wm2) ? [{ name: "Measured", values: s.sun_measured_wm2, color: COLORS.solar2, width: 2 }] : [])],
     })] : []),
     lineChart(box, { title: "Battery state of charge", fmt: (v) => `${Math.round(v)}%`, min: 0, max: 100, series: [{ name: "SOC", values: s.soc, color: COLORS.battery, width: 2.2, area: true }] }),
     lineChart(box, { title: "Battery voltage", fmt: (v) => `${v.toFixed(1)} V`, tick: (v) => `${v.toFixed(1)}`, minSpan: 2, series: [{ name: "Voltage", values: s.battery_v, color: COLORS.battery, width: 2 }] }),
@@ -391,6 +394,23 @@ function buildHistoryCharts() {
       { name: "L2", values: s.l2_load_w, color: "#93c5fd", width: 1.2 },
     ] }),
   ];
+  if (has(s.outdoor_temp_c) || has(s.air_temp_c)) {
+    const station = has(s.outdoor_temp_c);
+    const F = (arr) => (arr || []).map(toF);
+    const legendOnly = (arr, f) => (arr || []).map((v) => (v === null || v === undefined ? null : f(v)));
+    H.charts.push(lineChart(box, { title: station ? "Outside (Davis station)" : "Outside (modeled)", fmt: (v) => `${Math.round(v)} °F`, tick: (v) => `${v} °F`, minSpan: 10, series: [
+      ...(station ? [{ name: "Temperature", values: F(s.outdoor_temp_c), color: COLORS.danger, width: 2 }] : []),
+      { name: station ? "Modeled" : "Temperature", values: F(s.air_temp_c), color: COLORS.muted, width: station ? 1.2 : 2 },
+      ...(station ? [
+        { name: "Humidity", values: [], color: "#38bdf8", legendOnly: legendOnly(s.outdoor_hum_pct, (v) => `${Math.round(v)}%`) },
+        { name: "Wind", values: [], color: COLORS.ac, legendOnly: legendOnly(s.wind_ms, (v) => `${(v * 2.23694).toFixed(1)} mph`) },
+      ] : []),
+    ] }));
+  }
+  if (has(s.pm2p5_ugm3)) {
+    H.charts.push(lineChart(box, { title: "Smoke and dust: PM2.5 outside (AirLink)", fmt: (v) => `${v.toFixed(1)} µg/m³`, tick: (v) => `${v}`, min: 0, minSpan: 10,
+      series: [{ name: "PM2.5", values: s.pm2p5_ugm3, color: COLORS.muted, width: 1.8, area: true }] }));
+  }
   if (hasGen) H.charts.push(lineChart(box, { title: "Generator", fmt: W, tick: WT, min: 0, series: [{ name: "Generator", values: s.gen_w, color: COLORS.gen, width: 2, area: true }] }));
   if (s.gen_hz.some((v) => v !== null)) {
     H.charts.push(lineChart(box, { title: "Generator frequency", fmt: (v) => `${v.toFixed(1)} Hz`, tick: (v) => `${v.toFixed(1)} Hz`, minSpan: 1,
@@ -498,7 +518,7 @@ function drawEnergy() {
     ["Used by loads", kwh(sum(days, "load_kwh")), "ac"],
     ["Generator", `${kwh(sum(days, "generator_kwh"))} · ${sum(days, "generator_hours").toFixed(1)} h · ${sum(days, "generator_starts")} starts`, "gen"],
     ["Battery in / out", `${kwh(sum(days, "battery_in_kwh"))} / ${kwh(sum(days, "battery_out_kwh"))}`, "battery"],
-    ["Sunlight (modeled)", days.some((d) => d.sun_kwh_m2 !== null) ? `${(sum(days, "sun_kwh_m2") / days.filter((d) => d.sun_kwh_m2 !== null).length).toFixed(1)} peak sun hours a day` : "–", "sun"],
+    ["Sunlight", days.some((d) => d.sun_kwh_m2 !== null) ? `${(sum(days, "sun_kwh_m2") / days.filter((d) => d.sun_kwh_m2 !== null).length).toFixed(1)} peak sun hours a day` : "–", "sun"],
     ["Data captured", days.length ? `${(days.reduce((a, d) => a + (d.coverage_pct || 0), 0) / days.length).toFixed(0)}% on average` : "–", "muted"],
   ];
   $("e-totals").replaceChildren(...totals.map(([k, v, c]) => el("div", { class: `total ${c}` }, el("span", { class: "kicker", text: k }), el("strong", { text: v }))));
@@ -511,7 +531,10 @@ function drawEnergy() {
   });
   barChart($("e-sun"), {
     days: iso, fmt: (v) => `${v.toFixed(2)} kWh/m²`, tick: (v) => `${v}`, height: 170,
-    stacks: [{ name: "Sunlight", color: COLORS.sun, values: days.map((d) => d.sun_kwh_m2) }],
+    stacks: [
+      { name: "Modeled", color: COLORS.sun, values: days.map((d) => (d.sun_source === "model" ? d.sun_kwh_m2 : null)) },
+      { name: "Measured", color: COLORS.solar2, values: days.map((d) => (d.sun_source === "station" ? d.sun_kwh_m2 : null)) },
+    ].filter((st) => st.values.some((v) => v !== null)),
   });
   const perSun = (d, kwh_) => (kwh_ === null || kwh_ === undefined || !d.sun_kwh_m2 || d.sun_kwh_m2 < 0.2 ? null : +(kwh_ / d.sun_kwh_m2).toFixed(2));
   barChart($("e-yield"), {
@@ -596,18 +619,28 @@ function drawRuns(runs) {
   ));
 }
 
+function dayWeather(d) {
+  const parts = [];
+  if (d.air_min_c !== null) parts.push(`${Math.round(toF(d.air_min_c))}–${Math.round(toF(d.air_max_c))} °F${d.air_source === "model" ? " (modeled)" : ""}`);
+  if (d.rain_mm) parts.push(`${(d.rain_mm / 25.4).toFixed(2)} in rain`);
+  if (d.wind_hi_ms !== null) parts.push(`gusts ${Math.round(d.wind_hi_ms * 2.23694)} mph`);
+  if (d.pm2p5_max !== null) parts.push(`PM2.5 ${d.pm2p5_avg.toFixed(0)} avg / ${d.pm2p5_max.toFixed(0)} max`);
+  return parts.length ? parts.join(" · ") : "–";
+}
+
 function drawDayTable(days, controllers) {
   const rows = [...days].reverse().map((d) => [
     fmtDay(d.day) + (d.complete ? "" : " (so far)"),
     kwh(d.solar_kwh),
-    d.sun_kwh_m2 === null ? "–" : `${d.sun_kwh_m2.toFixed(1)} h${d.cloud_pct === null ? "" : ` · ${d.cloud_pct}% cloud`}${d.air_min_c === null ? "" : ` · ${Math.round(toF(d.air_min_c))}–${Math.round(toF(d.air_max_c))} °F`}`,
+    d.sun_kwh_m2 === null ? "–" : `${d.sun_kwh_m2.toFixed(1)} h${d.sun_source === "station" ? " measured" : ""}${d.cloud_pct === null ? "" : ` · ${d.cloud_pct}% cloud`}`,
+    dayWeather(d),
     kwh(d.load_kwh), `${kwh(d.battery_in_kwh)} / ${kwh(d.battery_out_kwh)}`,
     d.soc_min === null ? "–" : `${d.soc_min}–${d.soc_max}%`,
     d.battery_min_v === null ? "–" : `${d.battery_min_v.toFixed(1)}–${d.battery_max_v.toFixed(1)} V`,
     d.generator_starts ? `${d.generator_hours.toFixed(1)} h · ${kwh(d.generator_kwh)} · ${d.generator_starts}×` : "–",
     d.coverage_pct === null ? "–" : `${d.coverage_pct.toFixed(0)}%${d.pauses ? ` · ${d.pauses} pauses` : ""}`,
   ]);
-  $("e-table").replaceChildren(table(["Day", "Solar", "Sun (modeled)", "Loads", "Battery in / out", "SOC", "Voltage", "Generator", "Captured"], rows));
+  $("e-table").replaceChildren(table(["Day", "Solar", "Sun", "Weather", "Loads", "Battery in / out", "SOC", "Voltage", "Generator", "Captured"], rows));
 }
 
 // ------------------------------------------------------------------ events
@@ -728,6 +761,14 @@ async function loadSystem() {
     ["Data up to", wx.latest_to ? fmtFull(new Date(wx.latest_to)) : "–"], ["Fetching", `every ${Math.round(wx.interval_s / 60)} min`],
   ], wx.ok ? (wx.last_fetch_at ? ["OK", "green"] : ["Pending", "amber"]) : ["Failing", "red"])
     : kv("Weather", [["Status", d.site ? "off ([weather] open_meteo = false)" : "off (set [site] latitude and longitude)"]]));
+  const wl = d.weatherlink;
+  cards.push(wl ? kv("WeatherLink", [
+    ["Station", wl.station ? `${wl.station} (${wl.station_id})` : "–"], ["Gateway", wl.gateway || "–"], ["Plan", wl.subscription || "–"],
+    ["Status", wl.text], ["Station data to", wl.latest.iss ? fmtFull(new Date(wl.latest.iss)) : "–"],
+    ["AirLink data to", wl.latest.airlink ? fmtFull(new Date(wl.latest.airlink)) : "–"],
+    ["Fetching", `every ${Math.round(wl.interval_s / 60)} min, catching up after outages`],
+  ], wl.ok ? (wl.last_fetch_at ? ["OK", "green"] : ["Pending", "amber"]) : ["Failing", "red"])
+    : kv("WeatherLink", [["Status", "off (add [weatherlink] api_key and api_secret)"]]));
   for (const c of d.collectors || []) {
     cards.push(kv(`Collector "${c.name}"`, [
       ["Last batch", ago(c.last_batch_at)],

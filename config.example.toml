@@ -69,6 +69,14 @@ keep = 14             # newest backups to keep
 # [weather]
 # open_meteo = true
 
+# Measured weather from a Davis station (and AirLink) via the WeatherLink v2 API.
+# Generate the key and secret at weatherlink.com (Account > API Key v2) and put them
+# here only: never in git, never in a chat. Past data needs a WeatherLink Pro plan.
+# [weatherlink]
+# api_key = "..."
+# api_secret = "..."
+# station_id = 12345     # optional: default is the station nearest [site]
+
 # ---------------------------------------------------------------------------
 # Milestone 6: a collector at home forwarding to a SolarMon server elsewhere.
 # Generate a token with `solarmon token` and use the same one on both sides.

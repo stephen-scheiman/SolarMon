@@ -40,6 +40,7 @@ class Pipeline:
         self.awake = None  # power.KeepAwake
         self.ingestor = None  # ingest.Ingestor on a server fed by a collector
         self.weather = None  # weather.WeatherJob when [site] is set and the database is on
+        self.weatherlink = None  # weatherlink.WeatherLinkJob when [weatherlink] keys are set
         self.status_prefix: str | None = None
         self.started_at = datetime.now(timezone.utc)
 
@@ -156,7 +157,7 @@ async def _run(s: Settings, args) -> int:
             # Fed only by a collector: a wall-clock silence is its link, not the MATE3s
             pipe.hub.wall_clock_events = False
             pipe.modbus = pipe.ingestor.modbus
-    writer_task = rollup_task = backup_task = weather_task = None
+    writer_task = rollup_task = backup_task = weather_task = weatherlink_task = None
     if not args.no_db:
         from .db.writer import DbWriter
 
@@ -179,6 +180,11 @@ async def _run(s: Settings, args) -> int:
 
             pipe.weather = WeatherJob(inst.conninfo(), s)
             weather_task = asyncio.create_task(pipe.weather.run())
+        if s.weatherlink_api_key and s.weatherlink_api_secret:
+            from .weatherlink import WeatherLinkJob
+
+            pipe.weatherlink = WeatherLinkJob(inst.conninfo(), s)
+            weatherlink_task = asyncio.create_task(pipe.weatherlink.run())
     modbus_task = None
     if s.modbus_enabled:
         from .modbus import ModbusPoller
@@ -246,6 +252,8 @@ async def _run(s: Settings, args) -> int:
             backup_task.cancel()
         if weather_task:
             weather_task.cancel()
+        if weatherlink_task:
+            weatherlink_task.cancel()
         if writer_task:
             writer_task.cancel()
             await pipe.writer.close()  # final flush (spools if the database is down)

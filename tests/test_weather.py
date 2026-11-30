@@ -61,12 +61,16 @@ def test_past_days_needed():
 
 def test_spread_fills_short_buckets_and_averages_long_ones():
     t0 = datetime(2026, 11, 20, 16, tzinfo=UTC)
-    rows = [(t0, 100, 5.0), (t0 + timedelta(minutes=15), 300, 7.0)]
+    rows = [(t0, 900, 100, 5.0), (t0 + timedelta(minutes=15), 900, 300, 7.0)]
     times = [(t0 + timedelta(minutes=5 * i)).timestamp() for i in range(7)]
-    sun, temp = _spread(rows, times, 300)
+    sun, temp = _spread(rows, times, 300, 2)
     assert sun == [100, 100, 100, 300, 300, 300, None] and temp[3] == 7.0
-    sun, _ = _spread(rows, [t0.timestamp()], 1800)
+    sun, _ = _spread(rows, [t0.timestamp()], 1800, 2)
     assert sun == [200]
+    # 5-minute records, one missing a value: the bucket averages what it has
+    rows = [(t0, 300, 10, None), (t0 + timedelta(minutes=5), 300, 20, 2.0)]
+    a, b = _spread(rows, [t0.timestamp()], 600, 2)
+    assert a == [15] and b == [2.0]
 
 
 def test_site_config():

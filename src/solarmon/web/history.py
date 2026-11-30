@@ -93,38 +93,40 @@ _MINUTE = {
 }
 
 
-WEATHER_INTERVAL_S = 900
+def _spread(rows: list[tuple], times: list[float], step: int, nvals: int) -> list[list]:
+    """Average weather records into the chart's buckets, weighted by overlap.
 
-
-def _spread(rows: list[tuple], times: list[float], step: int) -> tuple[list, list]:
-    """Average 15-minute weather intervals into the chart's buckets, weighted by overlap.
-
-    rows: (interval start, ghi W/m², air temp °C) sorted by time. A bucket shorter than
-    15 minutes takes the value of the interval it falls in, so the line doesn't break.
+    rows: (interval start, interval seconds, value, value, ...) sorted by time; returns one
+    list per value. A bucket shorter than a record takes that record's value, so lines
+    don't break between 5- or 15-minute records.
     """
     n = len(times)
-    sun, temp = [None] * n, [None] * n
+    out = [[None] * n for _ in range(nvals)]
     j = 0
     for i, t0 in enumerate(times):
         t1 = t0 + step
-        while j < len(rows) and rows[j][0].timestamp() + WEATHER_INTERVAL_S <= t0:
+        while j < len(rows) and rows[j][0].timestamp() + rows[j][1] <= t0:
             j += 1
-        k, wsum, gsum, tsum, twsum = j, 0.0, 0.0, 0.0, 0.0
+        sums, weights = [0.0] * nvals, [0.0] * nvals
+        k = j
         while k < len(rows) and rows[k][0].timestamp() < t1:
             a = rows[k][0].timestamp()
-            w = min(t1, a + WEATHER_INTERVAL_S) - max(t0, a)
+            w = min(t1, a + rows[k][1]) - max(t0, a)
             if w > 0:
-                wsum += w
-                gsum += w * rows[k][1]
-                if rows[k][2] is not None:
-                    tsum += w * float(rows[k][2])
-                    twsum += w
+                for v in range(nvals):
+                    x = rows[k][2 + v]
+                    if x is not None:
+                        sums[v] += w * float(x)
+                        weights[v] += w
             k += 1
-        if wsum:
-            sun[i] = round(gsum / wsum)
-        if twsum:
-            temp[i] = round(tsum / twsum, 1)
-    return sun, temp
+        for v in range(nvals):
+            if weights[v]:
+                out[v][i] = sums[v] / weights[v]
+    return out
+
+
+def _rounded(values: list, nd: int | None) -> list:
+    return [None if v is None else (round(v) if nd is None else round(v, nd)) for v in values]
 
 
 def _bands(times: list[float], labels: list[str | None], step: int) -> list[list]:
@@ -159,8 +161,14 @@ async def history(conninfo: dict, settings: Settings, start: datetime, end: date
         names = dict(await (await conn.execute(
             "SELECT port, coalesce(name, model) FROM devices WHERE device_type = 3 ORDER BY port")).fetchall())
         wx = await (await conn.execute(
-            "SELECT ts, ghi_wm2, air_temp_c FROM weather_model WHERE ts > %(from)s::timestamptz - interval '15 minutes' "
+            "SELECT ts, 900, ghi_wm2, air_temp_c FROM weather_model WHERE ts > %(from)s::timestamptz - interval '15 minutes' "
             "AND ts < %(to)s ORDER BY ts", p)).fetchall()
+        st = await (await conn.execute(
+            "SELECT ts, interval_s, temp_c, hum_pct, wind_avg_ms, solar_wm2 FROM weather_station WHERE sensor = 'iss' "
+            "AND ts > %(from)s::timestamptz - interval '1 hour' AND ts < %(to)s ORDER BY ts", p)).fetchall()
+        aq = await (await conn.execute(
+            "SELECT ts, interval_s, pm2p5_ugm3 FROM weather_station WHERE sensor = 'airlink' "
+            "AND ts > %(from)s::timestamptz - interval '1 hour' AND ts < %(to)s ORDER BY ts", p)).fetchall()
         runs = await (await conn.execute(
             "SELECT started_at, coalesce(stopped_at, now()), start_kind FROM generator_runs "
             "WHERE started_at < %(to)s AND coalesce(stopped_at, now()) > %(from)s ORDER BY started_at", p)).fetchall()
@@ -211,7 +219,9 @@ async def history(conninfo: dict, settings: Settings, start: datetime, end: date
         if i is not None:
             hz[i], lx[i], rx[i], fet[i] = _num(f, 2), _num(a), _num(b2), _num(c)
 
-    sun, air_temp = _spread(wx, times, step)
+    sun, air_temp = _spread(wx, times, step, 2)
+    out_t, out_h, wind, sun_meas = _spread(st, times, step, 4)
+    (pm,) = _spread(aq, times, step, 1)
 
     no_data = [solar[i] is None and soc[i] is None and load[i] is None for i in range(n)]
     gaps = [[a, b] for a, b, _ in _bands(times, ["gap" if g else None for g in no_data], step)]
@@ -226,7 +236,9 @@ async def history(conninfo: dict, settings: Settings, start: datetime, end: date
             "soc": soc, "battery_v": bv, "battery_a": ba, "battery_w": bw,
             "load_w": load, "l1_load_w": l1, "l2_load_w": l2, "gen_w": gen,
             "gen_hz": hz, "l_transformer_c": lx, "r_transformer_c": rx, "fet_max_c": fet,
-            "sun_wm2": sun, "air_temp_c": air_temp,
+            "sun_wm2": _rounded(sun, None), "air_temp_c": _rounded(air_temp, 1),
+            "sun_measured_wm2": _rounded(sun_meas, None), "outdoor_temp_c": _rounded(out_t, 1),
+            "outdoor_hum_pct": _rounded(out_h, None), "wind_ms": _rounded(wind, 1), "pm2p5_ugm3": _rounded(pm, 1),
         },
         "bands": {
             "charger": {str(p_): _bands(times, m, step) for p_, m in modes.items()},
@@ -238,12 +250,27 @@ async def history(conninfo: dict, settings: Settings, start: datetime, end: date
 
 
 # ------------------------------------------------------------------- energy
-def _day_weather(w) -> dict:
-    if w is None:
-        return {"sun_kwh_m2": None, "sun_intervals": 0, "cloud_pct": None, "air_min_c": None, "air_max_c": None}
-    sk, iv, cl, tmin, tmax = w
-    return {"sun_kwh_m2": _num(sk, 2), "sun_intervals": iv, "cloud_pct": cl,
-            "air_min_c": _num(tmin, 1), "air_max_c": _num(tmax, 1)}
+def _day_weather(w, st=None) -> dict:
+    """Modeled sunlight and weather for a day, overlaid with the station's measurements.
+
+    Sun hours come from the station's solar sensor when it covered at least 90% of the day,
+    otherwise from the model.
+    """
+    out = {"sun_kwh_m2": None, "sun_source": None, "sun_model_kwh_m2": None, "sun_intervals": 0,
+           "cloud_pct": None, "air_min_c": None, "air_max_c": None, "air_source": None,
+           "rain_mm": None, "wind_hi_ms": None, "pm2p5_avg": None, "pm2p5_max": None}
+    if w is not None:
+        sk, iv, cl, tmin, tmax = w
+        out.update(sun_kwh_m2=_num(sk, 2), sun_source="model", sun_model_kwh_m2=_num(sk, 2), sun_intervals=iv,
+                   cloud_pct=cl, air_min_c=_num(tmin, 1), air_max_c=_num(tmax, 1), air_source="model")
+    if st is not None:
+        tmin, tmax, rain, gust, sun, cov, pm_avg, pm_max = st
+        if tmin is not None:
+            out.update(air_min_c=_num(tmin, 1), air_max_c=_num(tmax, 1), air_source="station")
+        out.update(rain_mm=_num(rain, 1), wind_hi_ms=_num(gust, 1), pm2p5_avg=_num(pm_avg, 1), pm2p5_max=_num(pm_max, 1))
+        if sun is not None and cov is not None and float(cov) >= 90:
+            out.update(sun_kwh_m2=_num(sun, 2), sun_source="station")
+    return out
 
 
 async def energy(conninfo: dict, days: int, today: date | None = None) -> dict:
@@ -264,6 +291,9 @@ async def energy(conninfo: dict, days: int, today: date | None = None) -> dict:
         wx = await (await conn.execute(
             "SELECT day, sun_kwh_m2, intervals, daylight_cloud_pct, air_temp_min_c, air_temp_max_c "
             "FROM weather_daily WHERE day >= %s", (since,))).fetchall()
+        sx = await (await conn.execute(
+            "SELECT day, temp_min_c, temp_max_c, rain_mm, wind_hi_ms, sun_kwh_m2, sun_coverage_pct, pm2p5_avg_ugm3, "
+            "pm2p5_max_ugm3 FROM weather_station_daily WHERE day >= %s", (since,))).fetchall()
         year = await (await conn.execute(
             "SELECT day, solar_kwh FROM daily_summary WHERE day > %s ORDER BY day", (today - timedelta(days=365),))).fetchall()
         runs = await (await conn.execute(
@@ -276,6 +306,7 @@ async def energy(conninfo: dict, days: int, today: date | None = None) -> dict:
     for d, port, kwh in solar:
         by_day.setdefault(d, {})[str(port)] = _num(kwh, 1)
     weather = {d: (sk, iv, cl, tmin, tmax) for d, sk, iv, cl, tmin, tmax in wx}
+    station = {r[0]: r[1:] for r in sx}
     out_days = [
         {
             "day": d.isoformat(), "solar_kwh": _num(s, 2), "controllers": by_day.get(d, {}),
@@ -283,7 +314,7 @@ async def energy(conninfo: dict, days: int, today: date | None = None) -> dict:
             "load_peak_w": lp, "soc_min": smin, "soc_max": smax, "battery_min_v": _num(vmin, 1),
             "battery_max_v": _num(vmax, 1), "generator_hours": round(gs / 3600, 2), "generator_kwh": _num(gk, 2),
             "generator_starts": gst, "coverage_pct": _num(cov, 1), "pauses": pz, "pause_s": pzs, "complete": comp,
-            **_day_weather(weather.get(d)),
+            **_day_weather(weather.get(d), station.get(d)),
         }
         for d, s, bi, bo, lk, lp, smin, smax, vmin, vmax, gs, gk, gst, cov, pz, pzs, comp in rows
     ]

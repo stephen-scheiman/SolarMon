@@ -55,6 +55,7 @@ async def system_info(live: LiveState, db: dict | None) -> dict:
         },
         "collectors": pipe.ingestor.describe(now) if getattr(pipe, "ingestor", None) else None,
         "weather": pipe.weather.info() if getattr(pipe, "weather", None) else None,
+        "weatherlink": pipe.weatherlink.info() if getattr(pipe, "weatherlink", None) else None,
         "site": None if s.site_latitude is None else {"latitude": s.site_latitude, "longitude": s.site_longitude},
         "backups": None,
         "database": None,

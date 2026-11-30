@@ -67,6 +67,10 @@ class Settings:
     site_latitude: float | None = None  # degrees north; None = no weather fetching
     site_longitude: float | None = None  # degrees east (west is negative)
     weather_open_meteo: bool = True  # modeled sunlight from Open-Meteo once the site is set
+    weatherlink_api_key: str | None = None  # WeatherLink v2 API key and secret (config.toml only, never git)
+    weatherlink_api_secret: str | None = None
+    weatherlink_station_id: int | None = None  # None: the station nearest [site] (or the only one)
+    weatherlink_backfill_days: int = 92  # how far back the first fetch reaches (bounded by SolarMon's history)
 
     @property
     def raw_dir(self) -> Path:
@@ -170,6 +174,12 @@ def apply_config(s: Settings, data: dict) -> Settings:
             raise ValueError(f"[site] latitude/longitude out of range: {lat}, {lon}")
         s.site_latitude, s.site_longitude = lat, lon
     s.weather_open_meteo = bool(data.get("weather", {}).get("open_meteo", s.weather_open_meteo))
+    wl = data.get("weatherlink", {})
+    s.weatherlink_api_key = str(wl["api_key"]).strip() if wl.get("api_key") else s.weatherlink_api_key
+    s.weatherlink_api_secret = str(wl["api_secret"]).strip() if wl.get("api_secret") else s.weatherlink_api_secret
+    if wl.get("station_id"):
+        s.weatherlink_station_id = int(wl["station_id"])
+    s.weatherlink_backfill_days = int(wl.get("backfill_days", s.weatherlink_backfill_days))
     return s
 
 
