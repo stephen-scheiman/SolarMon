@@ -53,6 +53,11 @@ class Pipeline:
             self.writer.submit_events(events)
         self.renderer.on_events(events)
 
+    def show_events(self, events) -> None:
+        """Events already in the database (e.g. from the rollup job): show them, don't write them again."""
+        self.hub.events.extend(events)
+        self.renderer.on_events(events)
+
     def handle_modbus(self, reading) -> None:
         if self.writer:
             self.writer.submit_modbus(reading)
@@ -170,6 +175,7 @@ async def _run(s: Settings, args) -> int:
         from .db.rollup import RollupJob
 
         pipe.rollup = RollupJob(inst.conninfo(), s)
+        pipe.rollup.on_events = pipe.show_events
         rollup_task = asyncio.create_task(pipe.rollup.run())
         from .db.backup import BackupJob
 

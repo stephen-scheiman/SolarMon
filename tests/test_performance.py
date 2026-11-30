@@ -113,3 +113,54 @@ def test_energy_api_reports_learning(instance, settings, conn):
     x = next(r for r in d["days"] if r["day"] == day.isoformat())
     assert x["conditions"]["clear"] and x["performance"]["3"]["eligible"] and x["performance"]["2"]["peer_ratio"] == 0.5
     assert d["learning"]["needed_days"] == 3 and d["learning"]["arrays"]["3"]["clear_days"] == 1
+
+
+@pytest.mark.db
+def test_events_for_a_lagging_array_and_its_recovery(settings, conn):
+    settings.site_latitude, settings.site_longitude = LAT, LON
+    _devices(conn)
+    d0 = date(2026, 11, 10)
+    plan = [
+        (0.9, 5, {2: 4.0, 3: 8.0}, 0.0),   # 0-2: normal clear days (baselines)
+        (0.9, 5, {2: 4.0, 3: 8.0}, 0.0),
+        (0.9, 5, {2: 4.0, 3: 8.0}, 0.0),
+        (0.9, 5, {2: 4.0, 3: 6.0}, 0.0),   # 3: Post low -> underperforming
+        (0.3, 90, {2: 1.0, 3: 1.0}, 0.0),  # 4: cloudy, Post looks bad but isn't judged
+        (0.9, 5, {2: 3.0, 3: 3.0}, 0.5),   # 5: battery full, not judged
+        (0.9, 5, {2: 4.0, 3: 6.0}, 0.0),   # 6: Post low again -> underperforming + ratio shift
+        (0.9, 5, {2: 4.0, 3: 8.0}, 0.0),   # 7: Post back -> normal
+    ]
+    for i, (clearness, cloud, kwh, absorb) in enumerate(plan):
+        _day(conn, d0 + timedelta(days=i), clearness, cloud, kwh, absorb)
+    days = [d0 + timedelta(days=i) for i in range(len(plan))]
+    now = datetime(2026, 11, 18, 12, tzinfo=UTC)
+    events = []
+    update_performance(conn, settings, days, now, events)
+    got = [(e.port, e.kind, e.ts.astimezone(UTC).date() - timedelta(days=1)) for e in events]
+    assert got == [
+        (3, "array_underperforming", d0 + timedelta(days=3)),
+        (3, "array_underperforming", d0 + timedelta(days=6)),
+        (3, "array_ratio_shift", d0 + timedelta(days=6)),
+        (3, "array_normal", d0 + timedelta(days=7)),
+    ]
+    assert all(e.port != 2 for e in events)  # Shop's share went *up*; that's not Shop's fault
+    text = {e.kind: e.description for e in events}
+    assert text["array_underperforming"].startswith("Post Panels made 6.0 kWh on a clear")
+    assert "lagging Shop Panels" in text["array_ratio_shift"] and "dirt, shade or a fault on Post Panels" in text["array_ratio_shift"]
+    # recomputing (the hourly pass) doesn't repeat them
+    again = []
+    update_performance(conn, settings, days, now, again)
+    assert again == [] and conn.execute("SELECT count(*) FROM events").fetchone()[0] == 4
+
+
+@pytest.mark.db
+def test_old_days_stay_quiet(settings, conn):
+    settings.site_latitude, settings.site_longitude = LAT, LON
+    _devices(conn)
+    d0 = date(2026, 11, 10)
+    for i in range(3):
+        _day(conn, d0 + timedelta(days=i), 0.9, 5, {2: 4.0, 3: 8.0})
+    _day(conn, d0 + timedelta(days=3), 0.9, 5, {2: 4.0, 3: 6.0})
+    events = []
+    update_performance(conn, settings, [d0 + timedelta(days=i) for i in range(4)], datetime(2026, 12, 20, tzinfo=UTC), events)
+    assert events == []

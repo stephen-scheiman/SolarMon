@@ -26,6 +26,7 @@ EVENT_GROUPS = {
     "problems": ["error_set", "error_cleared", "warning_set", "warning_cleared"],
     "stream": ["stream_paused", "stream_stopped", "stream_resumed", "device_offline", "device_online", "device_detected"],
     "aux": ["aux"],
+    "solar": ["array_underperforming", "array_ratio_shift", "array_normal"],
 }
 
 

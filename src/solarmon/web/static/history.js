@@ -720,7 +720,7 @@ async function loadEvents(append = false) {
     H.ev.loading = false;
   }
 }
-const GROUP_NAMES = { modes: "Mode changes", generator: "Generator", problems: "Errors and warnings", stream: "Data stream and devices", aux: "AUX outputs", other: "Other" };
+const GROUP_NAMES = { modes: "Mode changes", generator: "Generator", problems: "Errors and warnings", stream: "Data stream and devices", aux: "AUX outputs", solar: "Solar performance", other: "Other" };
 function fillEventFilters(r) {
   const g = $("ev-group");
   if (g.options.length === 1) for (const k of r.groups) g.append(el("option", { value: k, text: GROUP_NAMES[k] || k }));

@@ -457,9 +457,12 @@ class RollupJob:
         self._last_day: date | None = None
         self._last_retention: datetime | None = None
         self._last_perf: datetime | None = None
+        self.on_events = None  # called in the event loop with events the performance pass raised
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._last_perf_all: datetime | None = None
 
     async def run(self) -> None:
+        self._loop = asyncio.get_running_loop()
         while True:
             await asyncio.to_thread(self.tick)
             await asyncio.sleep(self.interval_s)
@@ -507,12 +510,16 @@ class RollupJob:
             return
         from ..performance import all_days, update_performance
 
+        events: list = []
         if self._last_perf_all is None or now - self._last_perf_all >= timedelta(hours=1):
-            update_performance(conn, self.settings, all_days(conn), now)
+            update_performance(conn, self.settings, all_days(conn), now, events)
             self._last_perf_all = self._last_perf = now
         elif now - self._last_perf >= timedelta(minutes=15):
-            update_performance(conn, self.settings, [today - timedelta(days=i) for i in range(3)], now)
+            update_performance(conn, self.settings, [today - timedelta(days=i) for i in range(3)], now, events)
             self._last_perf = now
+        conn.commit()
+        if events and self.on_events is not None and self._loop is not None:
+            self._loop.call_soon_threadsafe(self.on_events, events)
 
     def describe(self) -> str:
         if self.stats.last_error:

@@ -423,7 +423,7 @@ Logs go to `~/Library/Application Support/SolarMon/logs/`: `solarmon.log` (servi
 | M4 ✅ | **History, energy, events** (done 2026-11-29) | Charts, mode timeline, daily energy, event log; generator runs (run time, kWh, starts, battery at start/stop); daily data coverage; rollups and retention running |
 | M5 ✅ | **Run as a service** (done 2026-11-29) | launchd agents, nightly backups, System screen; survives reboot |
 | M6 🚧 | **Pi collector + cloud server** (software built 2026-11-29; deployment waits for the Pi and a provider) | A Raspberry Pi at home collects the UDP stream and Modbus and forwards them to SolarMon on a small cloud server; no gaps through internet outages; dashboard reachable from your devices anywhere over Tailscale; the Mac is no longer needed |
-| M7 🚧 | **Weather and solar performance** (planned 2026-11-29; steps 1–3, sunlight, the Davis station and learned-baseline performance, built 2026-11-30) | Each array's output compared with the sunlight it got (modeled, then measured once the Davis solar sensor is in), plus the two arrays compared with each other; underperformance flagged; outdoor temperature, wind, rain and smoke shown alongside the solar history |
+| M7 ✅ | **Weather and solar performance** (done 2026-11-30; the physical model waits for the arrays' tilt, direction and size) | Each array's output compared with the sunlight it got (modeled, then measured once the Davis solar sensor is in), plus the two arrays compared with each other; underperformance flagged; outdoor temperature, wind, rain and smoke shown alongside the solar history |
 | Later | alerts (low SOC, errors, generator start) as macOS notifications or push; CSV export |
 
 **As built (M5):** `solarmon service install` sets up two launchd agents in `~/Library/LaunchAgents`: `local.solarmon.postgres` runs `postgres -D <data dir>` in the foreground (launchd owns and restarts it; `solarmon db start/stop` refuse while it does), and `local.solarmon` runs `solarmon run --service` (KeepAlive, restarted at most every 10 s, ProcessType Interactive so macOS doesn't throttle it). Both start at login; for the Mac to come back by itself after a power cut, turn on automatic login and "Start up automatically after a power failure". `solarmon run --service` logs to a rotating file instead of the terminal, waits for the database agent rather than starting its own server, and keeps the Mac awake. Nightly backups (`[backup] time`, default 03:30, newest 14 kept) run inside it with `pg_dump -Fc`; if the Mac was off at that time the backup runs as soon as it's back. `solarmon service status | restart | logs | uninstall` manage it.
@@ -535,7 +535,14 @@ Underperformance (e.g. ratio below its normal band on a clear day, or one array 
 - Migration 006: `solar_conditions_daily` and `array_performance_daily`.
 - Energy: an "Array performance on clear days" card (says what it is still learning until there are baselines), a Shop-vs-Post ratio chart with its usual value, and a Performance column in the daily table (clear or cloudy, % of a clear sky, battery-full share, each array's score).
 - First look: no clear days yet (Nov 27–30 were 11–84% of a clear sky with 81–100% cloud), so both arrays are learning. Shop has made 0.41–0.56 of Post's output. Nov 27 made 15.8 kWh at a modeled 64% of a clear sky, more than Nov 28 at 84%: under broken cloud the model is rough, which is why only clear days are judged. A Davis solar sensor would make cloudy days usable too.
-- Left for step 4: turning a low clear-day score or a lasting Shop/Post shift into an event; comparing the ratio by time of day as well as per day; and, when tilt, azimuth and rated kW are configured (or fitted from clear-day power curves), the physical model.
+
+**As built (step 4, 2026-11-30): underperformance events.** The performance pass raises events for finished days in the last week, once per array, day and kind, timestamped at the end of the day they describe. They're written straight to `events`, appear on the live dashboard's Recent events card, and have their own "Solar performance" filter on the Events screen:
+- `array_underperforming` (warning): a judged (clear, unthrottled) day below 85% of the array's normal, e.g. "Post Panels made 6.0 kWh on a clear Mon 16 Nov, 80% of normal (about 7.5 kWh expected from its recent clear days)".
+- `array_ratio_shift` (warning): on an array's last 2 judged days, its share against the other array was more than 15% below usual. Only the lagging array gets the event (the other's share rises with it).
+- `array_normal` (info): a judged day at 95% or better after one of those warnings.
+- Recomputing old days (the hourly pass) never repeats an event or raises events about days more than a week old.
+
+**Still open in M7:** the physical model, once each array's tilt, direction and rated kW are in config (or fitted from clear-day power curves); comparing the Shop/Post ratio by time of day as well as per day.
 
 ---
 

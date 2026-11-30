@@ -16,6 +16,14 @@ Works without knowing the arrays' tilt, direction or size. For each day:
    at one array (dirt, shade, a fault) even when the weather data is rough.
 
 Only clear days are reliable judgements; on cloudy days the modeled sunlight is too rough.
+
+Events (step 4), only for finished days in the last week, once per array, day and kind:
+* `array_underperforming` (warning): a judged day below 85% of the array's normal.
+* `array_ratio_shift` (warning): on the array's last 2 judged days its share against the
+  other array(s) was more than 15% below usual: one array lagging the other, whatever
+  the weather data says.
+* `array_normal` (info): a judged day at 95% or better after one of those warnings.
+Each is timestamped at the end of the day it describes.
 """
 
 from __future__ import annotations
@@ -27,6 +35,7 @@ from datetime import date, datetime, timedelta, timezone
 import psycopg
 
 from .config import Settings
+from .hub import Event
 from .solar import clear_sky_kwh_m2
 
 log = logging.getLogger(__name__)
@@ -40,6 +49,12 @@ BASELINE_WINDOW_DAYS = 45
 BASELINE_MIN_DAYS = 3
 MIN_SUN = 0.2  # kWh/m²; below this a day's yield is meaningless
 STATION_MIN_COVERAGE = 90.0
+LOW_PCT = 85.0
+NORMAL_PCT = 95.0
+RATIO_SHIFT = 0.15
+RATIO_DAYS = 2
+EVENT_DAYS = 7  # only raise events about the last week (recomputing old days stays quiet)
+EVENT_KINDS = ("array_underperforming", "array_ratio_shift", "array_normal")
 
 
 def _f(x):
@@ -128,8 +143,12 @@ def update_arrays(conn: psycopg.Connection, day: date, cond: dict) -> None:
              None if peer_base is None else round(peer_base, 2), eligible))
 
 
-def update_performance(conn: psycopg.Connection, settings: Settings, days: list[date], now: datetime | None = None) -> int:
-    """Recompute conditions and array performance for these days, oldest first. Returns days done."""
+def update_performance(conn: psycopg.Connection, settings: Settings, days: list[date], now: datetime | None = None,
+                       events: list[Event] | None = None) -> int:
+    """Recompute conditions and array performance for these days, oldest first. Returns days done.
+
+    New events are written to the database and, when `events` is given, appended to it.
+    """
     if settings.site_latitude is None:
         return 0
     now = now or datetime.now(timezone.utc)
@@ -141,8 +160,70 @@ def update_performance(conn: psycopg.Connection, settings: Settings, days: list[
                 conn.execute("DELETE FROM array_performance_daily WHERE day = %s", (day,))
                 continue
             update_arrays(conn, day, cond)
+            if cond["complete"] and cond["de"] >= now - timedelta(days=EVENT_DAYS):
+                new = check_events(conn, settings, day, cond)
+                if events is not None:
+                    events.extend(new)
             done += 1
     return done
+
+
+def _name(conn: psycopg.Connection, settings: Settings, port: int) -> str:
+    if port in settings.device_names:
+        return settings.device_names[port]
+    row = conn.execute("SELECT coalesce(name, model) FROM devices WHERE port = %s", (port,)).fetchone()
+    return row[0] if row else f"Port {port:02d}"
+
+
+def _raise(conn: psycopg.Connection, ts: datetime, port: int, kind: str, severity: str, text: str) -> Event | None:
+    """Insert unless this kind of event already exists for this array and day."""
+    if conn.execute("SELECT 1 FROM events WHERE ts = %s AND port = %s AND kind = %s", (ts, port, kind)).fetchone():
+        return None
+    conn.execute("INSERT INTO events (ts, port, kind, severity, description) VALUES (%s, %s, %s, %s, %s)",
+                 (ts, port, kind, severity, text))
+    log.info("event: %s", text)
+    return Event(ts, port, kind, text, severity)
+
+
+def check_events(conn: psycopg.Connection, settings: Settings, day: date, cond: dict) -> list[Event]:
+    out: list[Event] = []
+    ts = cond["de"]  # end of the day described
+    when = f"{day:%a %d %b}"
+    rows = conn.execute(
+        "SELECT port, energy_kwh, expected_kwh, performance_pct, eligible FROM array_performance_daily WHERE day = %s",
+        (day,)).fetchall()
+    for port, kwh, expected, perf, eligible in rows:
+        if not eligible:
+            continue
+        name = _name(conn, settings, port)
+        last_warning, last_normal = conn.execute(
+            """
+            SELECT max(ts) FILTER (WHERE kind IN ('array_underperforming', 'array_ratio_shift')),
+                   max(ts) FILTER (WHERE kind = 'array_normal')
+            FROM events WHERE port = %s AND kind = ANY(%s) AND ts < %s
+            """, (port, list(EVENT_KINDS), ts)).fetchone()
+        warned = last_warning is not None and (last_normal is None or last_normal < last_warning)
+        if perf is not None and float(perf) < LOW_PCT:
+            out.append(_raise(conn, ts, port, "array_underperforming", "warning",
+                              f"{name} made {float(kwh):.1f} kWh on a clear {when}, {float(perf):.0f}% of normal "
+                              f"(about {float(expected):.1f} kWh expected from its recent clear days)"))
+        elif perf is not None and float(perf) >= NORMAL_PCT and warned:
+            out.append(_raise(conn, ts, port, "array_normal", "info",
+                              f"{name} is back to normal: {float(perf):.0f}% on a clear {when}"))
+        recent = conn.execute(
+            """
+            SELECT day, peer_ratio, peer_baseline FROM array_performance_daily
+            WHERE port = %s AND eligible AND day <= %s ORDER BY day DESC LIMIT %s
+            """, (port, day, RATIO_DAYS)).fetchall()
+        if (len(recent) == RATIO_DAYS and recent[0][0] == day
+                and all(r is not None and b is not None and float(r) < float(b) * (1 - RATIO_SHIFT) for _, r, b in recent)):
+            others = ", ".join(_name(conn, settings, p) for p, *_ in rows if p != port)
+            r, b = float(recent[0][1]), float(recent[0][2])
+            out.append(_raise(conn, ts, port, "array_ratio_shift", "warning",
+                              f"{name} is lagging {others}: on its last {RATIO_DAYS} clear days it made "
+                              f"{100 * (1 - r / b):.0f}% less relative to {others} than usual "
+                              f"({r:.2f} vs {b:.2f}); dirt, shade or a fault on {name}?"))
+    return [e for e in out if e is not None]
 
 
 def all_days(conn: psycopg.Connection) -> list[date]:
