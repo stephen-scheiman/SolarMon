@@ -17,7 +17,7 @@ const H = {
 
 const COLORS = {
   solar: "var(--solar)", solar2: "var(--orange)", battery: "var(--battery)", ac: "var(--ac)",
-  gen: "var(--gen)", danger: "var(--danger)", warn: "var(--warn)", muted: "var(--muted)",
+  gen: "var(--gen)", danger: "var(--danger)", warn: "var(--warn)", muted: "var(--muted)", sun: "var(--sun)",
 };
 const CC_COLORS = [COLORS.solar, COLORS.solar2, "#eab308", "#fb923c"];
 const MODE_COLORS = {
@@ -167,6 +167,7 @@ function drawLine(chart) {
   }
   // series
   for (const s of cfg.series) {
+    if (s.legendOnly) continue;
     let path = "", area = "", open = false, startX = 0, lastX = 0;
     const base = y(Math.max(lo, Math.min(hi, 0)));
     for (let i = 0; i < n; i++) {
@@ -201,6 +202,7 @@ function hoverLine(chart, i) {
   const n = H.data ? H.data.t.length : 0;
   const idx = i === null || i === undefined ? lastIndex(cfg.series, n) : i;
   cfg.series.forEach((s, k) => {
+    if (s.legendOnly) { setText(chart.legendEls[k], (idx === null ? null : s.legendOnly[idx]) ?? "–"); return; }
     const v = idx === null ? null : s.values[idx];
     setText(chart.legendEls[k], v === null || v === undefined ? "–" : cfg.fmt(v));
     const dot = chart.dots && chart.dots[k];
@@ -375,6 +377,11 @@ function buildHistoryCharts() {
   const hasGen = s.gen_w.some((v) => v) || d.bands.generator.length;
   H.charts = [
     lineChart(box, { title: "Solar", fmt: W, tick: WT, min: 0, series: [{ name: "Total", values: s.solar_w, color: COLORS.solar, width: 2.2, area: true }, ...ccSeries] }),
+    ...(s.sun_wm2 && s.sun_wm2.some((v) => v !== null) ? [lineChart(box, {
+      title: "Sunlight on a level surface (modeled by Open-Meteo)", fmt: (v) => `${Math.round(v)} W/m²`, tick: (v) => `${v}`, min: 0,
+      series: [{ name: "Sunlight", values: s.sun_wm2, color: COLORS.sun, width: 2, area: true },
+        { name: "Air", values: (s.air_temp_c || []).map(() => null), color: COLORS.muted, width: 0, legendOnly: (s.air_temp_c || []).map((c) => (c === null ? null : `${Math.round(toF(c))} °F`)) }],
+    })] : []),
     lineChart(box, { title: "Battery state of charge", fmt: (v) => `${Math.round(v)}%`, min: 0, max: 100, series: [{ name: "SOC", values: s.soc, color: COLORS.battery, width: 2.2, area: true }] }),
     lineChart(box, { title: "Battery voltage", fmt: (v) => `${v.toFixed(1)} V`, tick: (v) => `${v.toFixed(1)}`, minSpan: 2, series: [{ name: "Voltage", values: s.battery_v, color: COLORS.battery, width: 2 }] }),
     lineChart(box, { title: "Battery power (+ charging, − discharging)", fmt: (v) => (v > 0 ? "+" : "") + W(v), tick: WT, zero: true, series: [{ name: "Battery", values: s.battery_w, color: COLORS.battery, width: 1.8, area: true }] }),
@@ -491,6 +498,7 @@ function drawEnergy() {
     ["Used by loads", kwh(sum(days, "load_kwh")), "ac"],
     ["Generator", `${kwh(sum(days, "generator_kwh"))} · ${sum(days, "generator_hours").toFixed(1)} h · ${sum(days, "generator_starts")} starts`, "gen"],
     ["Battery in / out", `${kwh(sum(days, "battery_in_kwh"))} / ${kwh(sum(days, "battery_out_kwh"))}`, "battery"],
+    ["Sunlight (modeled)", days.some((d) => d.sun_kwh_m2 !== null) ? `${(sum(days, "sun_kwh_m2") / days.filter((d) => d.sun_kwh_m2 !== null).length).toFixed(1)} peak sun hours a day` : "–", "sun"],
     ["Data captured", days.length ? `${(days.reduce((a, d) => a + (d.coverage_pct || 0), 0) / days.length).toFixed(0)}% on average` : "–", "muted"],
   ];
   $("e-totals").replaceChildren(...totals.map(([k, v, c]) => el("div", { class: `total ${c}` }, el("span", { class: "kicker", text: k }), el("strong", { text: v }))));
@@ -500,6 +508,15 @@ function drawEnergy() {
     days: iso, fmt: (v) => kwh(v), tick: (v) => `${v}`,
     stacks: [...ccStacks, { name: "Generator", color: COLORS.gen, values: days.map((d) => d.generator_kwh) }],
     dots: [{ name: "Used by loads", color: COLORS.ac, values: days.map((d) => d.load_kwh) }],
+  });
+  barChart($("e-sun"), {
+    days: iso, fmt: (v) => `${v.toFixed(2)} kWh/m²`, tick: (v) => `${v}`, height: 170,
+    stacks: [{ name: "Sunlight", color: COLORS.sun, values: days.map((d) => d.sun_kwh_m2) }],
+  });
+  const perSun = (d, kwh_) => (kwh_ === null || kwh_ === undefined || !d.sun_kwh_m2 || d.sun_kwh_m2 < 0.2 ? null : +(kwh_ / d.sun_kwh_m2).toFixed(2));
+  barChart($("e-yield"), {
+    days: iso, fmt: (v) => `${v.toFixed(2)} kWh per sun hour`, tick: (v) => `${v}`, height: 170,
+    stacks: E.controllers.map((c, k) => ({ name: c.name, color: CC_COLORS[k % CC_COLORS.length], values: days.map((d) => perSun(d, d.controllers[String(c.port)])) })),
   });
   barChart($("e-battery"), {
     days: iso, fmt: (v) => kwh(Math.abs(v)), tick: (v) => `${v}`, height: 170,
@@ -582,13 +599,15 @@ function drawRuns(runs) {
 function drawDayTable(days, controllers) {
   const rows = [...days].reverse().map((d) => [
     fmtDay(d.day) + (d.complete ? "" : " (so far)"),
-    kwh(d.solar_kwh), kwh(d.load_kwh), `${kwh(d.battery_in_kwh)} / ${kwh(d.battery_out_kwh)}`,
+    kwh(d.solar_kwh),
+    d.sun_kwh_m2 === null ? "–" : `${d.sun_kwh_m2.toFixed(1)} h${d.cloud_pct === null ? "" : ` · ${d.cloud_pct}% cloud`}${d.air_min_c === null ? "" : ` · ${Math.round(toF(d.air_min_c))}–${Math.round(toF(d.air_max_c))} °F`}`,
+    kwh(d.load_kwh), `${kwh(d.battery_in_kwh)} / ${kwh(d.battery_out_kwh)}`,
     d.soc_min === null ? "–" : `${d.soc_min}–${d.soc_max}%`,
     d.battery_min_v === null ? "–" : `${d.battery_min_v.toFixed(1)}–${d.battery_max_v.toFixed(1)} V`,
     d.generator_starts ? `${d.generator_hours.toFixed(1)} h · ${kwh(d.generator_kwh)} · ${d.generator_starts}×` : "–",
     d.coverage_pct === null ? "–" : `${d.coverage_pct.toFixed(0)}%${d.pauses ? ` · ${d.pauses} pauses` : ""}`,
   ]);
-  $("e-table").replaceChildren(table(["Day", "Solar", "Loads", "Battery in / out", "SOC", "Voltage", "Generator", "Captured"], rows));
+  $("e-table").replaceChildren(table(["Day", "Solar", "Sun (modeled)", "Loads", "Battery in / out", "SOC", "Voltage", "Generator", "Captured"], rows));
 }
 
 // ------------------------------------------------------------------ events
@@ -703,6 +722,12 @@ async function loadSystem() {
   cards.push(mb ? kv("Modbus (SunSpec)", [
     ["MATE3s", mb.host || "?"], ["Status", mb.text], ["Polling", `every ${mb.interval_s} s, read-only`],
   ], mb.ok ? ["OK", "green"] : ["Problem", "red"]) : kv("Modbus (SunSpec)", [["Status", "off ([modbus] enabled = false)"]]));
+  const wx = d.weather;
+  cards.push(wx ? kv("Weather", [
+    ["Source", wx.source], ["Site", `${wx.latitude.toFixed(2)}, ${wx.longitude.toFixed(2)}`], ["Status", wx.text],
+    ["Data up to", wx.latest_to ? fmtFull(new Date(wx.latest_to)) : "–"], ["Fetching", `every ${Math.round(wx.interval_s / 60)} min`],
+  ], wx.ok ? (wx.last_fetch_at ? ["OK", "green"] : ["Pending", "amber"]) : ["Failing", "red"])
+    : kv("Weather", [["Status", d.site ? "off ([weather] open_meteo = false)" : "off (set [site] latitude and longitude)"]]));
   for (const c of d.collectors || []) {
     cards.push(kv(`Collector "${c.name}"`, [
       ["Last batch", ago(c.last_batch_at)],

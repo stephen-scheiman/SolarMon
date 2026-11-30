@@ -50,6 +50,8 @@ While `solarmon run` is running it keeps the Mac from idle-sleeping (a sleeping 
 
 The MATE3s must be set to send its data stream to this Mac on UDP port 57027. Optionally, turn on Modbus at the MATE3s and set `[modbus] enabled = true`: SolarMon then also reads the generator's frequency and the Radian's module temperatures every 5 s (read-only). Only one program can listen on that port at a time.
 
+Set `[site] latitude` and `longitude` to have SolarMon fetch modeled sunlight for the site from Open-Meteo every 15 minutes (free, no account; the location is the only thing sent). It appears on History, on Energy as peak sun hours per day and solar output per sun hour, and on the System tab.
+
 Settings: `~/Library/Application Support/SolarMon/config.toml`. See [config.example.toml](config.example.toml) for every option. The environment variables `SOLARMON_HOME` and `SOLARMON_UDP_PORT` override it.
 
 ## Running in the background

@@ -156,3 +156,22 @@ def test_one_garbled_battery_voltage_is_ignored(instance, settings, conn):
     rollup_all(conn, settings, now=LATER)
     lo, hi = conn.execute("SELECT battery_voltage_min_v, battery_voltage_max_v FROM battery_monitor_1min").fetchone()
     assert (float(lo), float(hi)) == (53.4, 53.4)
+
+
+def test_solar_daily_ignores_counter_before_late_midnight_reset(instance, settings, conn):
+    # The controller's kWh counter reset at 00:01 by our clock; the 00:00 minute still held yesterday's 5.0
+    write(instance, settings, packets(RUN))  # creates the devices
+    from datetime import date
+
+    from solarmon.db.rollup import update_day
+
+    day = date(2026, 11, 22)
+    ds = conn.execute("SELECT %s::date::timestamptz", (day,)).fetchone()[0]
+    rows = [(-1, 5.0), (0, 5.0), (1, 0.0), (2, 0.0), (600, 1.2), (720, 2.0)]
+    for minute, kwh in rows:
+        conn.execute(
+            """INSERT INTO charge_controller_1min (minute, port, samples, charger_mode, pv_voltage_v, pv_power_w,
+                   pv_power_max_w, charge_current_a, charge_power_w, daily_energy_kwh)
+               VALUES (%s, 3, 60, 'Silent', 0, 0, 0, 0, 0, %s)""", (ds + timedelta(minutes=minute), kwh))
+    update_day(conn, day, ds + timedelta(hours=13))
+    assert float(conn.execute("SELECT energy_kwh FROM solar_daily WHERE day = %s AND port = 3", (day,)).fetchone()[0]) == 2.0

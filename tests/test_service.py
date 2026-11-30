@@ -117,8 +117,8 @@ def test_system_api(instance, settings, conn):
     assert d["stream"]["source_ip"] == "192.168.68.101" and d["stream"]["data_packets"] == 1
     assert [(x["port"], x["name"], x["online"]) for x in d["devices"]] == [(1, None, True), (3, "Post Panels", True), (4, None, True)]
     assert d["service"]["uptime_s"] >= 7200 and d["service"]["launchd"] is False
-    assert d["database"]["reachable"] and d["database"]["schema_version"] == 3
-    assert d["backups"]["keep"] == settings.backup_keep and d["modbus"] is None
+    assert d["database"]["reachable"] and d["database"]["schema_version"] == 4
+    assert d["backups"]["keep"] == settings.backup_keep and d["modbus"] is None and d["weather"] is None
     assert d["storage"]["disk_free_bytes"] > 0
 
 

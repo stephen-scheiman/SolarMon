@@ -63,6 +63,10 @@ class Settings:
     modbus_port: int = 502
     modbus_unit: int = 1
     modbus_interval_s: float = 5.0
+    # Site and weather (milestone 7)
+    site_latitude: float | None = None  # degrees north; None = no weather fetching
+    site_longitude: float | None = None  # degrees east (west is negative)
+    weather_open_meteo: bool = True  # modeled sunlight from Open-Meteo once the site is set
 
     @property
     def raw_dir(self) -> Path:
@@ -158,6 +162,14 @@ def apply_config(s: Settings, data: dict) -> Settings:
     s.modbus_port = int(mb.get("port", s.modbus_port))
     s.modbus_unit = int(mb.get("unit", s.modbus_unit))
     s.modbus_interval_s = float(mb.get("interval_s", s.modbus_interval_s))
+
+    site = data.get("site", {})
+    if "latitude" in site or "longitude" in site:
+        lat, lon = float(site["latitude"]), float(site["longitude"])
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError(f"[site] latitude/longitude out of range: {lat}, {lon}")
+        s.site_latitude, s.site_longitude = lat, lon
+    s.weather_open_meteo = bool(data.get("weather", {}).get("open_meteo", s.weather_open_meteo))
     return s
 
 

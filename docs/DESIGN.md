@@ -423,7 +423,7 @@ Logs go to `~/Library/Application Support/SolarMon/logs/`: `solarmon.log` (servi
 | M4 ✅ | **History, energy, events** (done 2026-11-29) | Charts, mode timeline, daily energy, event log; generator runs (run time, kWh, starts, battery at start/stop); daily data coverage; rollups and retention running |
 | M5 ✅ | **Run as a service** (done 2026-11-29) | launchd agents, nightly backups, System screen; survives reboot |
 | M6 🚧 | **Pi collector + cloud server** (software built 2026-11-29; deployment waits for the Pi and a provider) | A Raspberry Pi at home collects the UDP stream and Modbus and forwards them to SolarMon on a small cloud server; no gaps through internet outages; dashboard reachable from your devices anywhere over Tailscale; the Mac is no longer needed |
-| M7 | **Weather and solar performance** (planned 2026-11-29) | Each array's output compared with the sunlight it got (modeled, then measured once the Davis solar sensor is in), plus the two arrays compared with each other; underperformance flagged; outdoor temperature, wind, rain and smoke shown alongside the solar history |
+| M7 🚧 | **Weather and solar performance** (planned 2026-11-29; step 1, modeled sunlight, built 2026-11-30) | Each array's output compared with the sunlight it got (modeled, then measured once the Davis solar sensor is in), plus the two arrays compared with each other; underperformance flagged; outdoor temperature, wind, rain and smoke shown alongside the solar history |
 | Later | alerts (low SOC, errors, generator start) as macOS notifications or push; CSV export |
 
 **As built (M5):** `solarmon service install` sets up two launchd agents in `~/Library/LaunchAgents`: `local.solarmon.postgres` runs `postgres -D <data dir>` in the foreground (launchd owns and restarts it; `solarmon db start/stop` refuse while it does), and `local.solarmon` runs `solarmon run --service` (KeepAlive, restarted at most every 10 s, ProcessType Interactive so macOS doesn't throttle it). Both start at login; for the Mac to come back by itself after a power cut, turn on automatic login and "Start up automatically after a power failure". `solarmon run --service` logs to a rotating file instead of the terminal, waits for the database agent rather than starting its own server, and keeps the Mac awake. Nightly backups (`[backup] time`, default 03:30, newest 14 kept) run inside it with `pg_dump -Fc`; if the Mac was off at that time the backup runs as soon as it's back. `solarmon service status | restart | logs | uninstall` manage it.
@@ -506,7 +506,17 @@ Underperformance (e.g. ratio below its normal band on a clear day, or one array 
 
 **Where it runs:** after milestone 6, the Pi polls the AirLinks (local) and the cloud server fetches Open-Meteo and WeatherLink; before that, the Mac does all three.
 
-**Needed from the owner:** each array's tilt, azimuth and rated size (optional but recommended); the WeatherLink API key and secret in config; the site's latitude/longitude (or SolarMon asks Open-Meteo using an approximate location from config); optionally, the Davis solar sensor.
+**Needed from the owner:** each array's tilt, azimuth and rated size (optional but recommended); the WeatherLink API key and secret in config; the site's latitude/longitude (set 2026-11-30); optionally, the Davis solar sensor.
+
+**Build order:** 1. Open-Meteo modeled sunlight; 2. the AirLinks; 3. WeatherLink; 4. performance calculations and their screens; 5. underperformance events.
+
+**As built so far (step 1, 2026-11-30):**
+- `weather.py`: `WeatherJob` runs inside `solarmon run` when `[site] latitude`/`longitude` are set (and `[weather] open_meteo` isn't false). Every 15 minutes it fetches Open-Meteo's 15-minute sunlight (global, direct, diffuse), air temperature and hourly cloud cover; the first fetch reaches back to the start of history (up to 92 days), later ones refresh the last two days, since the model revises recent values. Retries after 5 minutes on failure; the location (rounded to 0.01°) is the only thing sent.
+- Open-Meteo labels each 15-minute value with the end of the interval it averages; SolarMon stores it under the interval's start. Only finished intervals are kept. The model sometimes reports diffuse light above the total at the top of the hour; diffuse is clamped to the total.
+- Migration 004: `weather_model` (one row per 15 minutes, kept indefinitely, not partitioned) and the `weather_daily` view (kWh/m² = peak sun hours, daylight cloud cover, air temperature range).
+- History: a "Sunlight on a level surface" chart under Solar, with the modeled air temperature in its legend. Energy: sunlight per day, solar output per peak sun hour for each array (shown once a day has at least 0.2 sun hours), sunlight in the totals and the daily table. System: a Weather card.
+- Fixed on the way: a day's solar kWh comes from the controllers' own counters, which reset at midnight by their clocks. When that reset landed a minute after ours, the first minute still held yesterday's total and inflated the day (Nov 30 showed 4.7 kWh before sunrise). The daily figure now counts only from the reset.
+- First look: on cloudy days (Nov 27–29, 81–92% daylight cloud) output per sun hour ranged 5.1–8.4 kWh, so the model's sunlight is only a rough guide under heavy cloud. That's expected; measured sunlight (the Davis sensor) or the learned baselines will tighten it.
 
 ---
 

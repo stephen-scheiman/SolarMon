@@ -61,6 +61,14 @@ host = "192.168.68.101"   # the MATE3s (leave out to use the address the UDP str
 time = "03:30"        # local time; if the Mac was off then, it backs up as soon as it's running
 keep = 14             # newest backups to keep
 
+# Milestone 7: the site's location, for modeled sunlight from Open-Meteo (free, no
+# account; the latitude and longitude are the only thing sent). Leave out to turn it off.
+# [site]
+# latitude = 38.5       # degrees north
+# longitude = -120.4    # degrees east (west is negative)
+# [weather]
+# open_meteo = true
+
 # ---------------------------------------------------------------------------
 # Milestone 6: a collector at home forwarding to a SolarMon server elsewhere.
 # Generate a token with `solarmon token` and use the same one on both sides.

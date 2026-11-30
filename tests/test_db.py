@@ -42,7 +42,7 @@ def write(writer: DbWriter, raws: list[RawDatagram], events=()) -> None:
 # --------------------------------------------------------------------- schema
 def test_migrate_is_idempotent(instance, conn):
     assert migrate(conn) == []
-    assert current_version(conn) == 3
+    assert current_version(conn) == 4
 
 
 def test_reference_labels(conn):

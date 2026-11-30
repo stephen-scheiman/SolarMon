@@ -252,9 +252,21 @@ def update_day(conn: psycopg.Connection, day: date, now: datetime | None = None)
         p = {"day": day, "ds": ds, "de": de, "now": min(now, de)}
         conn.execute(
             """
+            -- The controllers' kWh counters reset around midnight by their own clocks, which can
+            -- be a minute or two off ours: count only from the reset, or yesterday's total leaks in.
+            WITH m AS (
+                SELECT port, minute, daily_energy_kwh e, pv_power_max_w,
+                       lag(daily_energy_kwh) OVER (PARTITION BY port ORDER BY minute) pe
+                FROM charge_controller_1min
+                WHERE minute >= %(ds)s - interval '10 minutes' AND minute < %(de)s
+            ), r AS (
+                SELECT port, min(minute) reset_at FROM m
+                WHERE minute >= %(ds)s AND minute < %(ds)s + interval '2 hours' AND e < pe GROUP BY port
+            )
             INSERT INTO solar_daily (day, port, energy_kwh, amp_hours, peak_pv_w)
-            SELECT %(day)s, port, max(daily_energy_kwh), NULL, max(pv_power_max_w)
-            FROM charge_controller_1min WHERE minute >= %(ds)s AND minute < %(de)s GROUP BY port
+            SELECT %(day)s, m.port, max(m.e) FILTER (WHERE m.minute >= coalesce(r.reset_at, %(ds)s)), NULL,
+                   max(m.pv_power_max_w)
+            FROM m LEFT JOIN r ON r.port = m.port WHERE m.minute >= %(ds)s GROUP BY m.port
             ON CONFLICT (day, port) DO UPDATE SET energy_kwh = EXCLUDED.energy_kwh, peak_pv_w = EXCLUDED.peak_pv_w
             """,
             p,

@@ -54,6 +54,8 @@ async def system_info(live: LiveState, db: dict | None) -> dict:
             "interval_s": s.modbus_interval_s,
         },
         "collectors": pipe.ingestor.describe(now) if getattr(pipe, "ingestor", None) else None,
+        "weather": pipe.weather.info() if getattr(pipe, "weather", None) else None,
+        "site": None if s.site_latitude is None else {"latitude": s.site_latitude, "longitude": s.site_longitude},
         "backups": None,
         "database": None,
         "storage": {"home": str(s.home), "config": str(s.config_file), "logs": str(s.log_dir)},

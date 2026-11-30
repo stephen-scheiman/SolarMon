@@ -93,6 +93,40 @@ _MINUTE = {
 }
 
 
+WEATHER_INTERVAL_S = 900
+
+
+def _spread(rows: list[tuple], times: list[float], step: int) -> tuple[list, list]:
+    """Average 15-minute weather intervals into the chart's buckets, weighted by overlap.
+
+    rows: (interval start, ghi W/m², air temp °C) sorted by time. A bucket shorter than
+    15 minutes takes the value of the interval it falls in, so the line doesn't break.
+    """
+    n = len(times)
+    sun, temp = [None] * n, [None] * n
+    j = 0
+    for i, t0 in enumerate(times):
+        t1 = t0 + step
+        while j < len(rows) and rows[j][0].timestamp() + WEATHER_INTERVAL_S <= t0:
+            j += 1
+        k, wsum, gsum, tsum, twsum = j, 0.0, 0.0, 0.0, 0.0
+        while k < len(rows) and rows[k][0].timestamp() < t1:
+            a = rows[k][0].timestamp()
+            w = min(t1, a + WEATHER_INTERVAL_S) - max(t0, a)
+            if w > 0:
+                wsum += w
+                gsum += w * rows[k][1]
+                if rows[k][2] is not None:
+                    tsum += w * float(rows[k][2])
+                    twsum += w
+            k += 1
+        if wsum:
+            sun[i] = round(gsum / wsum)
+        if twsum:
+            temp[i] = round(tsum / twsum, 1)
+    return sun, temp
+
+
 def _bands(times: list[float], labels: list[str | None], step: int) -> list[list]:
     """Collapse per-bucket labels into [start, end, label] intervals (None = no data)."""
     out: list[list] = []
@@ -124,6 +158,9 @@ async def history(conninfo: dict, settings: Settings, start: datetime, end: date
         mb = await (await conn.execute(queries["mb"], p)).fetchall()
         names = dict(await (await conn.execute(
             "SELECT port, coalesce(name, model) FROM devices WHERE device_type = 3 ORDER BY port")).fetchall())
+        wx = await (await conn.execute(
+            "SELECT ts, ghi_wm2, air_temp_c FROM weather_model WHERE ts > %(from)s::timestamptz - interval '15 minutes' "
+            "AND ts < %(to)s ORDER BY ts", p)).fetchall()
         runs = await (await conn.execute(
             "SELECT started_at, coalesce(stopped_at, now()), start_kind FROM generator_runs "
             "WHERE started_at < %(to)s AND coalesce(stopped_at, now()) > %(from)s ORDER BY started_at", p)).fetchall()
@@ -174,6 +211,8 @@ async def history(conninfo: dict, settings: Settings, start: datetime, end: date
         if i is not None:
             hz[i], lx[i], rx[i], fet[i] = _num(f, 2), _num(a), _num(b2), _num(c)
 
+    sun, air_temp = _spread(wx, times, step)
+
     no_data = [solar[i] is None and soc[i] is None and load[i] is None for i in range(n)]
     gaps = [[a, b] for a, b, _ in _bands(times, ["gap" if g else None for g in no_data], step)]
     now = datetime.now(timezone.utc)
@@ -187,6 +226,7 @@ async def history(conninfo: dict, settings: Settings, start: datetime, end: date
             "soc": soc, "battery_v": bv, "battery_a": ba, "battery_w": bw,
             "load_w": load, "l1_load_w": l1, "l2_load_w": l2, "gen_w": gen,
             "gen_hz": hz, "l_transformer_c": lx, "r_transformer_c": rx, "fet_max_c": fet,
+            "sun_wm2": sun, "air_temp_c": air_temp,
         },
         "bands": {
             "charger": {str(p_): _bands(times, m, step) for p_, m in modes.items()},
@@ -198,6 +238,14 @@ async def history(conninfo: dict, settings: Settings, start: datetime, end: date
 
 
 # ------------------------------------------------------------------- energy
+def _day_weather(w) -> dict:
+    if w is None:
+        return {"sun_kwh_m2": None, "sun_intervals": 0, "cloud_pct": None, "air_min_c": None, "air_max_c": None}
+    sk, iv, cl, tmin, tmax = w
+    return {"sun_kwh_m2": _num(sk, 2), "sun_intervals": iv, "cloud_pct": cl,
+            "air_min_c": _num(tmin, 1), "air_max_c": _num(tmax, 1)}
+
+
 async def energy(conninfo: dict, days: int, today: date | None = None) -> dict:
     async with await _connect(conninfo) as conn:
         today = today or (await (await conn.execute("SELECT current_date")).fetchone())[0]
@@ -213,6 +261,9 @@ async def energy(conninfo: dict, days: int, today: date | None = None) -> dict:
             "SELECT day, port, energy_kwh FROM solar_daily WHERE day >= %s", (since,))).fetchall()
         names = dict(await (await conn.execute(
             "SELECT port, coalesce(name, model) FROM devices WHERE device_type = 3 ORDER BY port")).fetchall())
+        wx = await (await conn.execute(
+            "SELECT day, sun_kwh_m2, intervals, daylight_cloud_pct, air_temp_min_c, air_temp_max_c "
+            "FROM weather_daily WHERE day >= %s", (since,))).fetchall()
         year = await (await conn.execute(
             "SELECT day, solar_kwh FROM daily_summary WHERE day > %s ORDER BY day", (today - timedelta(days=365),))).fetchall()
         runs = await (await conn.execute(
@@ -224,6 +275,7 @@ async def energy(conninfo: dict, days: int, today: date | None = None) -> dict:
     by_day: dict = {}
     for d, port, kwh in solar:
         by_day.setdefault(d, {})[str(port)] = _num(kwh, 1)
+    weather = {d: (sk, iv, cl, tmin, tmax) for d, sk, iv, cl, tmin, tmax in wx}
     out_days = [
         {
             "day": d.isoformat(), "solar_kwh": _num(s, 2), "controllers": by_day.get(d, {}),
@@ -231,6 +283,7 @@ async def energy(conninfo: dict, days: int, today: date | None = None) -> dict:
             "load_peak_w": lp, "soc_min": smin, "soc_max": smax, "battery_min_v": _num(vmin, 1),
             "battery_max_v": _num(vmax, 1), "generator_hours": round(gs / 3600, 2), "generator_kwh": _num(gk, 2),
             "generator_starts": gst, "coverage_pct": _num(cov, 1), "pauses": pz, "pause_s": pzs, "complete": comp,
+            **_day_weather(weather.get(d)),
         }
         for d, s, bi, bo, lk, lp, smin, smax, vmin, vmax, gs, gk, gst, cov, pz, pzs, comp in rows
     ]
