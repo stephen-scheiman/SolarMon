@@ -1,6 +1,7 @@
 """Modbus (SunSpec) polling: parsing, a fake MATE3s, storage, rollup and the live view."""
 
 import asyncio
+import socket
 import struct
 from datetime import datetime, timedelta, timezone
 
@@ -119,6 +120,87 @@ def test_poller_reports_unreachable_host():
 
     p = asyncio.run(go())
     assert not p.stats.connected and p.stats.last_error and "Modbus:" in p.describe(datetime.now(timezone.utc))
+
+
+
+class DroppingMate(FakeMate):
+    """Serves `serve` requests on the first connection, then hangs up; records each
+    connection's port on the client side."""
+
+    def __init__(self, regs, serve=8):
+        super().__init__(regs)
+        self.serve, self.peer_ports = serve, []
+
+    async def handle(self, reader, writer):
+        self.peer_ports.append(writer.get_extra_info("peername")[1])
+        if len(self.peer_ports) > 1:
+            return await super().handle(reader, writer)
+        for _ in range(self.serve):
+            head = await reader.readexactly(7)
+            tid, _, length, unit = struct.unpack(">HHHB", head)
+            addr, count = struct.unpack(">HH", (await reader.readexactly(length - 1))[1:5])
+            vals = [self.regs.get(a, 0) for a in range(addr, addr + count)]
+            resp = bytes([3, 2 * count]) + struct.pack(f">{count}H", *vals)
+            writer.write(struct.pack(">HHHB", tid, 0, len(resp) + 1, unit) + resp)
+            await writer.drain()
+        writer.close()
+
+
+async def run_poller(p, until, limit=300):
+    task = asyncio.create_task(p.run())
+    for _ in range(limit):
+        if until():
+            break
+        await asyncio.sleep(0.01)
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+
+
+def test_poller_reconnects_from_the_same_local_port():
+    """After a dropped connection the poller comes back from the port it had, which is what
+    makes a MATE3s holding a dead connection let go of it."""
+    mate = DroppingMate(sunspec_map(RUNNING))
+    got = []
+
+    async def go():
+        server = await asyncio.start_server(mate.handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        p = ModbusPoller(lambda: "127.0.0.1", got.append, port=port, interval_s=0.01,
+                         timeout=1.0, retry_s=0.01)
+        try:
+            await run_poller(p, lambda: len(mate.peer_ports) >= 2 and len(got) >= 5)
+        finally:
+            server.close()
+            await server.wait_closed()
+        return p
+
+    p = asyncio.run(go())
+    assert len(mate.peer_ports) >= 2 and len(got) >= 5
+    assert mate.peer_ports[1] == mate.peer_ports[0] == p.local_port
+    assert set(mate.functions) == {3}
+
+
+def test_poller_uses_a_new_port_when_its_old_one_is_taken():
+    got = []
+
+    async def go(port):
+        blocker = socket.socket()
+        blocker.bind(("0.0.0.0", 0))
+        blocker.listen()
+        taken = blocker.getsockname()[1]
+        p = ModbusPoller(lambda: "127.0.0.1", got.append, port=port, interval_s=0.01, retry_s=0.01)
+        p.local_port = taken
+        try:
+            await run_poller(p, lambda: len(got) >= 2)
+        finally:
+            blocker.close()
+        return p, taken
+
+    (p, taken), _ = asyncio.run(with_fake(sunspec_map(RUNNING), go))
+    assert len(got) >= 2 and p.local_port not in (0, taken)
 
 
 # -------------------------------------------------------------- live view

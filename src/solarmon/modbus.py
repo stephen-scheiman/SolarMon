@@ -18,7 +18,9 @@ readings on 2026-11-29:
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
+import socket
 import struct
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -106,20 +108,46 @@ def parse_radian_realtime(regs: list[int], ts: datetime) -> RadianModbusReading:
 
 
 class ModbusClient:
-    """Minimal Modbus/TCP client: function 3 (read holding registers) only."""
+    """Minimal Modbus/TCP client: function 3 (read holding registers) only.
 
-    def __init__(self, host: str, port: int = 502, unit: int = 1, timeout: float = 5.0):
+    `local_port` makes the connection come from that port on this computer (0 = any).
+    Reconnecting from the port of a connection the MATE3s still thinks is open makes it
+    drop that dead connection at once (see `ModbusPoller`)."""
+
+    def __init__(self, host: str, port: int = 502, unit: int = 1, timeout: float = 5.0,
+                 local_port: int = 0):
         self.host, self.port, self.unit, self.timeout = host, port, unit, timeout
+        self.local_port = local_port
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._tid = 0
 
     async def connect(self) -> None:
-        self._reader, self._writer = await asyncio.wait_for(
-            asyncio.open_connection(self.host, self.port), self.timeout)
+        loop = asyncio.get_running_loop()
+        family, _, _, _, addr = (await loop.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM))[0]
+        sock = socket.socket(family, socket.SOCK_STREAM)
+        try:
+            sock.setblocking(False)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("::" if family == socket.AF_INET6 else "0.0.0.0", self.local_port))
+            await asyncio.wait_for(loop.sock_connect(sock, addr), self.timeout)
+            self._reader, self._writer = await asyncio.open_connection(sock=sock)
+        except BaseException:
+            sock.close()
+            raise
+        self.local_port = sock.getsockname()[1]
 
-    async def close(self) -> None:
+    async def close(self, abort: bool = False) -> None:
+        """`abort`: reset the connection instead of closing it politely, so this computer
+        keeps no record of it (TIME_WAIT) and the same local port can be used again at once."""
         if self._writer is not None:
+            if abort:
+                sock = self._writer.get_extra_info("socket")
+                if sock is not None:
+                    try:
+                        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    except OSError:
+                        pass
             self._writer.close()
             try:
                 await self._writer.wait_closed()
@@ -186,29 +214,54 @@ class PollerStats:
 
 class ModbusPoller:
     """Polls the Radian's real-time SunSpec block every `interval_s` and hands each reading
-    to `on_reading`. Reconnects with backoff; never raises out of `run()`."""
+    to `on_reading`. Reconnects with backoff; never raises out of `run()`.
+
+    Stale connections: when the network drops mid-connection, the MATE3s keeps the dead
+    connection open and won't serve a new one until its own TCP timeout gives up, about
+    2 hours later (seen 2026-11-30). So every reconnect comes from the same local port as
+    the last connection that worked. The MATE3s sees a new connection on the address pair of
+    one it thinks is still open, answers with an acknowledgement for the old one, this
+    computer resets it (TCP's standard handling, RFC 5961 §4), and the next try gets in.
+    If that port is busy here, a fresh port is used and remembered instead."""
 
     def __init__(self, host: Callable[[], str | None], on_reading: Callable[[RadianModbusReading], None],
-                 port: int = 502, unit: int = 1, interval_s: float = 5.0):
+                 port: int = 502, unit: int = 1, interval_s: float = 5.0,
+                 timeout: float = 5.0, retry_s: float = 5.0):
         self.host, self.on_reading = host, on_reading
         self.port, self.unit, self.interval_s = port, unit, interval_s
+        self.timeout, self.retry_s = timeout, retry_s
         self.stats = PollerStats()
         self.latest: RadianModbusReading | None = None
+        self.local_port = 0  # port of the last connection that worked (0 = none yet)
+
+    async def _connect(self, host: str) -> ModbusClient:
+        client = ModbusClient(host, self.port, self.unit, self.timeout, self.local_port)
+        try:
+            await client.connect()
+        except OSError as e:
+            if not self.local_port or e.errno not in (errno.EADDRINUSE, errno.EADDRNOTAVAIL):
+                raise
+            log.info("modbus: local port %d is busy; using a new one", self.local_port)
+            self.local_port = 0
+            client = ModbusClient(host, self.port, self.unit, self.timeout)
+            await client.connect()
+        return client
 
     async def run(self) -> None:
-        backoff = 5.0
+        backoff = self.retry_s
         while True:
             host = self.host()
             if not host:
                 await asyncio.sleep(2)  # wait for the UDP stream to tell us the MATE3s's address
                 continue
-            client = ModbusClient(host, self.port, self.unit)
+            client = None
             try:
-                await client.connect()
+                client = await self._connect(host)
                 addrs = (await client.find_models()).get(RADIAN_REALTIME)
                 if not addrs:
                     raise ModbusError("the MATE3s has no Radian real-time block (model 64115)")
-                self.stats.connected, backoff = True, 5.0
+                self.stats.connected, backoff = True, self.retry_s
+                self.local_port = client.local_port
                 while True:
                     regs = await client.read(addrs[0], 40)
                     reading = parse_radian_realtime(regs, datetime.now(timezone.utc))
@@ -218,13 +271,15 @@ class ModbusPoller:
                     self.on_reading(reading)
                     await asyncio.sleep(self.interval_s)
             except asyncio.CancelledError:
-                await client.close()
+                if client:
+                    await client.close()
                 raise
             except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ModbusError) as e:
                 self.stats.connected = False
                 self.stats.last_error = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
                 log.warning("modbus: %s", self.stats.last_error)
-                await client.close()
+                if client:
+                    await client.close(abort=True)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 60.0)
 

@@ -163,6 +163,8 @@ SolarMon reads only **model 64115** (Radian real time), every 5 s (`[modbus]` in
 
 SolarMon only ever sends function 3 (read holding registers); a test checks this. Modbus/TCP has no authentication, so anything on the network could also *write* MATE3s settings while it is on.
 
+**Stale connections (added 2026-11-30).** When the network drops in the middle of a Modbus connection, the MATE3s keeps the dead connection open and won't serve a new one until its own TCP timeout gives up. That took exactly 2 hours on 2026-11-30 (13:41–15:42); only restarting the MATE3s cleared it sooner. So the poller remembers the local port of the last connection that worked and always reconnects from that port. Seeing a new connection on the address pair of one it thinks is open, the MATE3s answers for the old one, this computer resets it (standard TCP behaviour, RFC 5961 §4), and the next try gets in, so Modbus is back seconds after the network. After an error the poller resets its own side (SO_LINGER 0) so the port is free again at once, and falls back to a new port, remembered in turn, if the old one is busy. The port lives only in memory: a SolarMon restart closes the connection properly while the network is up.
+
 ---
 
 ## 4. Architecture
@@ -397,7 +399,7 @@ The early prototype (`main.py`, `datapipe.py`, `sql_stuff`, `solar_log.txt`) was
 | Device disappears from the stream | `device_offline` event; it reappears automatically |
 | App restart | Ingestion resumes; gaps are visible in charts rather than interpolated |
 | MATE3s IP changes | Irrelevant: we listen on all interfaces; source IP is recorded |
-| MATE3s Modbus unreachable | The poller reports it in the footer and on `/api/live`, and retries with backoff (5 s doubling to 60 s). The UDP side is unaffected. Readings taken while the database is down are spooled like everything else. |
+| MATE3s Modbus unreachable | The poller reports it in the footer and on `/api/live`, and retries with backoff (5 s doubling to 60 s), from the same local port so the MATE3s drops a connection left dead by a network outage (§3.6). The UDP side is unaffected. Readings taken while the database is down are spooled like everything else. |
 | Mac goes to sleep | A sleeping Mac doesn't receive the stream. Before 2026-11-29 the Mac idle-slept after a minute and only woke for ~30 s every ~15 min overnight (Power Nap), so only ~25% of seconds were captured; every gap matched a sleep in `pmset -g log`. `solarmon run` now holds a "prevent idle system sleep" assertion through `/usr/bin/caffeinate -i -w <pid>` for as long as it runs (`[system] keep_awake`, default on). The display can still sleep; closing a laptop's lid still sleeps the Mac. |
 
 Logs go to `~/Library/Application Support/SolarMon/logs/`: `solarmon.log` (service mode: events, warnings, a status line every 15 minutes; rotated at 5 MB, 5 kept), `postgres.log`, and `service.out.log`/`service.err.log` (anything launchd captures, e.g. a crash). The prototype's text log is replaced by the `raw_packets` table.
