@@ -160,7 +160,7 @@ async def run_edge(s: Settings, port: int | None = None, say=print) -> int:
 
         source = {"ip": None}
         poller = ModbusPoller(lambda: s.modbus_host or source["ip"], lambda r: queue.put(modbus_item(r)),
-                              s.modbus_port, s.modbus_unit, s.modbus_interval_s)
+                              s.modbus_port, s.modbus_unit, s.modbus_interval_s, quiet_s=s.stale_after_s)
         tasks.append(asyncio.create_task(poller.run()))
     say(f"Collector '{s.edge_name}': listening on UDP {s.udp_bind}:{port or s.udp_port}, sending to {s.edge_server_url}"
         f" ({queue.depth():,} items already buffered)")

@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 
 DETAIL_TABLES = ("raw_packets", "inverter_readings", "charge_controller_readings", "battery_monitor_readings",
                  "inverter_modbus_readings")
-PAUSE_AFTER = timedelta(seconds=10)  # a gap longer than this in the stream counts as a pause
+PAUSE_AFTER = timedelta(seconds=30)  # a gap longer than this counts as a pause (matches the default stale_after_s)
 RUN_BREAK = timedelta(seconds=30)  # generator off this long ends a run
 MAX_STEP = timedelta(seconds=5)  # don't integrate energy across data gaps longer than this
 

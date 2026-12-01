@@ -88,16 +88,17 @@ def test_view_generator_off_and_running(settings):
 def test_view_status_live_and_stale(settings):
     live = live_state(settings, LIVE)
     assert build_view(live, T0 + timedelta(seconds=2))["status"]["stale"] is False
-    st = build_view(live, T0 + timedelta(seconds=30))["status"]
-    assert st["stale"] is True and st["age_s"] == 30
+    assert build_view(live, T0 + timedelta(seconds=20))["status"]["stale"] is False  # brief drop: ignored
+    st = build_view(live, T0 + timedelta(seconds=31))["status"]
+    assert st["stale"] is True and st["age_s"] == 31
     empty = build_view(LiveState(hub=Hub(), settings=settings), T0)
     assert empty["status"]["waiting"] and empty["battery"] == {"present": False}
 
 
 def test_view_marks_offline_device_and_drops_its_flow(settings):
     live = live_state(settings, LIVE)
-    live.hub.check_stale(T0 + timedelta(seconds=11))
-    v = build_view(live, T0 + timedelta(seconds=11))
+    live.hub.check_stale(T0 + timedelta(seconds=31))
+    v = build_view(live, T0 + timedelta(seconds=31))
     assert all(not c["online"] for c in v["solar"]["controllers"])
     assert v["solar"]["total_pv_w"] == 0
     assert all(not f["active"] for f in v["flows"] if f["kind"] == "solar")

@@ -257,3 +257,32 @@ def test_modbus_rows_stored_spooled_and_rolled_up(instance, settings, conn):
     rollup_minutes(conn, T0, T0 + timedelta(minutes=1))
     row = conn.execute("SELECT samples, ac_input_hz, ac_input_v, l_transformer_max_c FROM inverter_modbus_1min").fetchone()
     assert (row[0], float(row[1]), row[2], row[3]) == (12, 60.0, 122, 53)  # Hz/V averaged only while AC present
+
+
+def test_brief_modbus_outage_stays_out_of_the_log(caplog):
+    """A drop that clears within quiet_s logs nothing at INFO or above; a longer one logs one
+    warning, plus one when it recovers."""
+    import logging
+    p = ModbusPoller(lambda: "127.0.0.1", lambda r: None, quiet_s=30)
+    caplog.set_level(logging.INFO, logger="solarmon.modbus")
+    t0 = datetime.now(timezone.utc)
+    p.stats.last_error = "TimeoutError"
+    p._failed()
+    p._failed()
+    p._recovered()
+    assert caplog.records == []
+    p._failed()
+    p._down_since = t0 - timedelta(seconds=40)
+    p._failed()
+    p._failed()
+    p._recovered()
+    assert [r.levelname for r in caplog.records] == ["WARNING", "WARNING"]
+    assert "no readings for 40 s" in caplog.records[0].getMessage()
+    assert "reconnected after 40 s" in caplog.records[1].getMessage()
+
+
+def test_brief_modbus_outage_keeps_the_last_reading_live():
+    p = ModbusPoller(lambda: "127.0.0.1", lambda r: None, interval_s=5, quiet_s=30)
+    p.latest = parse_radian_realtime(RUNNING, T0)
+    assert p.fresh(T0 + timedelta(seconds=20)) is not None
+    assert p.fresh(T0 + timedelta(seconds=31)) is None

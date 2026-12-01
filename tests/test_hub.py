@@ -161,3 +161,17 @@ def test_collector_mode_ignores_link_delays_but_not_missing_devices():
     assert [(e.kind, e.port) for e in ev] == [("device_offline", 2)]
     # and a real gap in the MATE3s stream (packet time) is still one pause event
     assert kinds(hub.ingest(pkt(340))) == ["stream_paused", "device_online"]  # the controller is back too
+
+
+def test_default_ignores_brief_mate3s_drops():
+    """The MATE3s drops off the network for 3-20 s now and then; by default those log nothing
+    and leave the devices online. A 40 s pause is still one event."""
+    hub = Hub()
+    hub.ingest(pkt(0))
+    assert stale_ticks(hub, 1, 19) == []
+    assert all(d.online for d in hub.devices.values())
+    assert hub.ingest(pkt(20)) == []
+    ev = stale_ticks(hub, 21, 59) + hub.ingest(pkt(60))
+    assert [(e.kind, e.description) for e in ev] == [
+        ("stream_paused", "Data stream paused for 40 s (no data from any device)")
+    ]

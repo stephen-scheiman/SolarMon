@@ -196,7 +196,7 @@ async def _run(s: Settings, args) -> int:
         from .modbus import ModbusPoller
 
         pipe.modbus = ModbusPoller(lambda: s.modbus_host or pipe.hub.source_ip, pipe.handle_modbus,
-                                   s.modbus_port, s.modbus_unit, s.modbus_interval_s)
+                                   s.modbus_port, s.modbus_unit, s.modbus_interval_s, quiet_s=s.stale_after_s)
         modbus_task = asyncio.create_task(pipe.modbus.run())
     web_server = web_task = None
     if not args.no_web:

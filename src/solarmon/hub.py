@@ -77,7 +77,7 @@ def format_duration(d: timedelta) -> str:
 
 @dataclass
 class Hub:
-    stale_after: timedelta = timedelta(seconds=10)
+    stale_after: timedelta = timedelta(seconds=30)
     max_events: int = 500
     names: dict[int, str] = field(default_factory=dict)  # HUB port -> display name
     generator_relay: bool = False  # the Radian relay output is the generator auto start

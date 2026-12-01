@@ -226,10 +226,12 @@ class ModbusPoller:
 
     def __init__(self, host: Callable[[], str | None], on_reading: Callable[[RadianModbusReading], None],
                  port: int = 502, unit: int = 1, interval_s: float = 5.0,
-                 timeout: float = 5.0, retry_s: float = 5.0):
+                 timeout: float = 5.0, retry_s: float = 5.0, quiet_s: float = 30.0):
         self.host, self.on_reading = host, on_reading
         self.port, self.unit, self.interval_s = port, unit, interval_s
-        self.timeout, self.retry_s = timeout, retry_s
+        self.timeout, self.retry_s, self.quiet_s = timeout, retry_s, quiet_s
+        self._down_since: datetime | None = None  # first error of the current outage
+        self._warned = False  # the current outage has been logged as a warning
         self.stats = PollerStats()
         self.latest: RadianModbusReading | None = None
         self.local_port = 0  # port of the last connection that worked (0 = none yet)
@@ -262,6 +264,7 @@ class ModbusPoller:
                     raise ModbusError("the MATE3s has no Radian real-time block (model 64115)")
                 self.stats.connected, backoff = True, self.retry_s
                 self.local_port = client.local_port
+                self._recovered()
                 while True:
                     regs = await client.read(addrs[0], 40)
                     reading = parse_radian_realtime(regs, datetime.now(timezone.utc))
@@ -277,16 +280,36 @@ class ModbusPoller:
             except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ModbusError) as e:
                 self.stats.connected = False
                 self.stats.last_error = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
-                log.warning("modbus: %s", self.stats.last_error)
+                self._failed()
                 if client:
                     await client.close(abort=True)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 60.0)
 
+    def _failed(self) -> None:
+        """Brief outages (the MATE3s drops off the network for a few seconds now and then)
+        are logged only at DEBUG; one lasting `quiet_s` or longer gets a single WARNING."""
+        now = datetime.now(timezone.utc)
+        if self._down_since is None:
+            self._down_since = now
+        if not self._warned and (now - self._down_since).total_seconds() >= self.quiet_s:
+            self._warned = True
+            log.warning("modbus: no readings for %.0f s: %s",
+                        (now - self._down_since).total_seconds(), self.stats.last_error)
+        else:
+            log.debug("modbus: %s (retrying)", self.stats.last_error)
+
+    def _recovered(self) -> None:
+        if self._down_since is not None:
+            gap = (datetime.now(timezone.utc) - self._down_since).total_seconds()
+            (log.warning if self._warned else log.debug)("modbus: reconnected after %.0f s", gap)
+        self._down_since, self._warned = None, False
+
     def fresh(self, now: datetime) -> RadianModbusReading | None:
-        """The latest reading if it is recent enough to show as live."""
+        """The latest reading if it is recent enough to show as live (brief outages are
+        bridged, like the data stream's)."""
         r = self.latest
-        if r is None or (now - r.ts).total_seconds() > max(15.0, 3 * self.interval_s):
+        if r is None or (now - r.ts).total_seconds() > max(self.quiet_s, 3 * self.interval_s):
             return None
         return r
 

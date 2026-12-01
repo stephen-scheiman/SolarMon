@@ -27,7 +27,7 @@ class Settings:
     udp_bind: str = "0.0.0.0"
     udp_enabled: bool = True  # False on a cloud server fed by a collector
     udp_port: int = 57027
-    stale_after_s: float = 10.0
+    stale_after_s: float = 30.0  # shorter gaps (the MATE3s's brief network drops) are ignored
     # Installation
     device_names: dict[int, str] = field(default_factory=dict)  # HUB port -> name
     shunt_labels: dict[str, str | None] = field(

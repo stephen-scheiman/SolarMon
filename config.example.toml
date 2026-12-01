@@ -1,8 +1,9 @@
 # SolarMon configuration.
 # Copy to ~/Library/Application Support/SolarMon/config.toml (or $SOLARMON_HOME/config.toml).
 
-# Seconds without data before a device is marked offline
-stale_after_s = 10
+# Seconds without data before the dashboard shows "No data" and a pause is logged as an event.
+# The MATE3s drops off the network for 3-20 s now and then; those shorter gaps are ignored.
+stale_after_s = 30
 
 [udp]
 bind = "0.0.0.0"
