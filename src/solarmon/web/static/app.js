@@ -250,8 +250,8 @@ function renderBattery(b) {
   const water = $("soc-water");
   const level = Math.max(0, Math.min(100, soc ?? 0));
   water.style.transform = soc === null ? "translateY(170px)" : `translateY(${168 - 146 * level / 100}px)`;
-  water.classList.toggle("low", soc !== null && soc < 20);
-  water.classList.toggle("mid", soc !== null && soc >= 20 && soc < 40);
+  water.classList.toggle("low", soc !== null && soc < 15); // red
+  water.classList.toggle("mid", soc !== null && soc >= 15 && soc < 30); // amber
   water.classList.toggle("flowing", st === "charging" || st === "discharging");
 
   setText($("bat-v"), `${num(b.voltage_v, 1)} V`);
