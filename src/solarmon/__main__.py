@@ -73,6 +73,8 @@ class Pipeline:
         if self.live is not None and packet.readings:
             self.live.last_sample = self.live.trends.sample(packet, self.live.settings)
             self.live.last_sample_at = packet.received_at
+            from .web.view import INPUT, total_input_w
+            self.live.trends.note_peak(INPUT, packet.received_at, total_input_w(self.live, packet.received_at))
         self.renderer.on_packet(packet, events)
         self._refresh(datetime.now(timezone.utc))
 

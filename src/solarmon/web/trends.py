@@ -3,8 +3,9 @@
 Sampled once per data packet (about 1 Hz). Seeded from the database at start-up, so the
 sparklines aren't empty after a restart.
 
-Also tracks each charge controller's highest PV output so far today (local time), with
-when it happened; seeded from today's stored readings, so a restart doesn't lose it.
+Also tracks today's highest PV output per charge controller and the inverter's highest total
+input (local day), with when each happened; seeded from today's stored readings, so a restart
+doesn't lose them.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from ..decoder import BatteryMonitorReading, ChargeControllerReading, InverterRe
 from ..derived import battery_status
 
 WINDOW = timedelta(minutes=15)
+INPUT = "input"  # peak key for the inverter's total input (solar + generator + battery discharge)
 
 
 def local_day(t: datetime) -> date:
@@ -31,10 +33,10 @@ class Trends:
     def __init__(self, window: timedelta = WINDOW):
         self.window = window
         self.series: dict[str, deque[tuple[float, float]]] = {}
-        self.peaks: dict[int, tuple[int, datetime]] = {}  # port -> (PV watts, when), today only
+        self.peaks: dict[int | str, tuple[int, datetime]] = {}  # port or INPUT -> (watts, when), today only
         self.peak_day: date | None = None
 
-    def note_peak(self, port: int, t: datetime, watts: int | None) -> None:
+    def note_peak(self, port: int | str, t: datetime, watts: int | None) -> None:
         if watts is None:
             return
         day = local_day(t)
@@ -46,7 +48,7 @@ class Trends:
         if best is None or watts > best[0]:
             self.peaks[port] = (watts, t)
 
-    def peak_today(self, port: int, now: datetime) -> tuple[int, datetime] | None:
+    def peak_today(self, port: int | str, now: datetime) -> tuple[int, datetime] | None:
         """Today's highest PV output for `port` and when it happened (None before any data today)."""
         if self.peak_day != local_day(now):
             return None
@@ -102,6 +104,27 @@ class Trends:
         return out
 
 
+# The inverter's total input per packet, as view._inverter_input works it out: the controllers'
+# charge power, plus generator power while the Radian is using it (buy current × input volts,
+# or output volts without a reading), plus the battery's discharge.
+INPUT_PEAK_SQL = """
+WITH cc AS (
+    SELECT ts, sum(charge_power_w) w FROM charge_controller_readings WHERE ts >= %(since)s GROUP BY ts
+), inv AS (
+    SELECT ts, CASE WHEN ac_mode_code = 2 THEN
+            coalesce(l1_buy_current_a * coalesce(nullif(coalesce(l1_gen_input_v, l1_grid_input_v), 0), l1_output_v), 0)
+          + coalesce(l2_buy_current_a * coalesce(nullif(coalesce(l2_gen_input_v, l2_grid_input_v), 0), l2_output_v), 0)
+        ELSE 0 END w
+    FROM inverter_readings WHERE ts >= %(since)s
+), bm AS (
+    SELECT ts, greatest(0, -battery_power_w) w FROM battery_monitor_readings WHERE ts >= %(since)s
+)
+SELECT 'input', inv.ts, round(coalesce(cc.w, 0) + inv.w + coalesce(bm.w, 0))::int AS total
+FROM inv LEFT JOIN cc USING (ts) LEFT JOIN bm USING (ts)
+ORDER BY total DESC, inv.ts LIMIT 1
+"""
+
+
 def seed_from_db(trends: Trends, conninfo: dict, now: datetime | None = None) -> int:
     """Fill the trends from the last 15 minutes in the database. Returns points loaded."""
     import psycopg
@@ -115,6 +138,7 @@ def seed_from_db(trends: Trends, conninfo: dict, now: datetime | None = None) ->
         ("SELECT ts, 'load_w', total_load_power_w FROM inverter_readings WHERE ts >= %s", None),
     ]
     n = 0
+    midnight = local_midnight(now or datetime.now(timezone.utc))
     with psycopg.connect(**conninfo, connect_timeout=5) as conn:
         rows = []
         for sql, _ in queries:
@@ -124,8 +148,9 @@ def seed_from_db(trends: Trends, conninfo: dict, now: datetime | None = None) ->
             SELECT DISTINCT ON (port) port, ts, pv_power_w FROM charge_controller_readings
             WHERE ts >= %s ORDER BY port, pv_power_w DESC, ts
             """,
-            (local_midnight(now or datetime.now(timezone.utc)),),
+            (midnight,),
         ).fetchall()
+        peaks += conn.execute(INPUT_PEAK_SQL, {"since": midnight}).fetchall()
     for port, ts, watts in peaks:
         trends.note_peak(port, ts, watts)
     for ts, key, value in sorted(rows, key=lambda r: r[0]):

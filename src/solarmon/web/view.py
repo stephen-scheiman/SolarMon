@@ -9,7 +9,7 @@ from ..config import Settings
 from ..decoder import BatteryMonitorReading, ChargeControllerReading, InverterReading
 from ..derived import battery_status, format_hours, visible_shunts, voltage_band
 from ..hub import Hub
-from .trends import Trends
+from .trends import INPUT, Trends
 
 FLOW_THRESHOLD_W = 5  # below this a line is drawn idle
 RECENT_EVENTS = 50  # newest events sent to the dashboard (the card scrolls past ~16)
@@ -271,6 +271,13 @@ def _inverter_input(solar: dict, battery: dict, generator: dict) -> dict:
     }
 
 
+def total_input_w(live: LiveState, at: datetime) -> int | None:
+    """The inverter's total input right now (None without an inverter), for today's peak."""
+    if not live.hub.readings_of(InverterReading):
+        return None
+    return _inverter_input(_solar(live, at), _battery(live), _generator(live))["total_w"]
+
+
 def _add_modbus(live: LiveState, now: datetime, inverter: dict, generator: dict) -> None:
     """Values only Modbus has: generator frequency, and the Radian's module temperatures."""
     m = live.modbus.fresh(now) if live.modbus is not None else None
@@ -292,6 +299,9 @@ def build_view(live: LiveState, now: datetime, include_trends: bool = False) -> 
     generator = _generator(live)
     if inverter.get("present"):
         inverter["input"] = _inverter_input(solar, battery, generator)
+        peak = live.trends.peak_today(INPUT, now)
+        inverter["input"]["peak_today_w"] = peak[0] if peak else None
+        inverter["input"]["peak_today_at"] = _iso(peak[1]) if peak else None
     _add_modbus(live, now, inverter, generator)
     view = {
         "status": _status(live, now),

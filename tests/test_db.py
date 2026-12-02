@@ -219,3 +219,12 @@ def test_trends_seed_todays_peak(instance, settings, conn):
     watts, at = trends.peak_today(3, now())
     assert watts == 1675 and abs((at - t0).total_seconds()) < 1
     assert trends.peak_today(2, now())[0] == 300
+
+    # The inverter's total input is rebuilt the same way the live view adds it up
+    from solarmon.hub import Hub
+    from solarmon.web.trends import INPUT
+    from solarmon.web.view import LiveState, total_input_w
+    live = LiveState(hub=Hub(), settings=settings)
+    live.hub.ingest(decode_packet(brighter, t0, "192.168.68.101"))
+    watts, at = trends.peak_today(INPUT, now())
+    assert watts == total_input_w(live, t0) and abs((at - t0).total_seconds()) < 1

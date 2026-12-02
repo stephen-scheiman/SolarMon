@@ -186,7 +186,8 @@ def test_generator_start_events():
 def test_inverter_input_breakdown(settings):
     # LIVE: solar charging 299 + 1306 W, battery charging (not a source), generator off
     inp = build_view(live_state(settings, LIVE), T0)["inverter"]["input"]
-    assert inp == {"total_w": 1605, "solar_w": 1605, "generator_w": 0, "battery_w": 0}
+    assert inp == {"total_w": 1605, "solar_w": 1605, "generator_w": 0, "battery_w": 0,
+                   "peak_today_w": None, "peak_today_at": None}
     # GEN: no controllers in the packet, generator running, battery charging
     g = build_view(live_state(settings, GEN), T0)
     assert g["inverter"]["input"]["generator_w"] == g["generator"]["power_w"]
@@ -227,3 +228,20 @@ def test_peak_ignores_late_packets_from_yesterday():
     t.note_peak(3, T0 + timedelta(days=1), 500)
     t.note_peak(3, T0, 2000)
     assert t.peak_today(3, T0 + timedelta(days=1))[0] == 500
+
+
+def test_inverter_reports_todays_peak_input(settings):
+    from solarmon.web.view import INPUT, total_input_w
+    brighter = LIVE.replace(",24,19,067,", ",34,25,067,")  # Post Panels charging harder
+    live = LiveState(hub=Hub(names=settings.device_names), settings=settings, trends=Trends())
+    totals = []
+    for i, p in enumerate((LIVE, brighter, LIVE)):
+        pkt = decode_packet(p, T0 + timedelta(seconds=i), "192.168.68.101")
+        live.hub.ingest(pkt)
+        live.trends.sample(pkt, settings)
+        totals.append(total_input_w(live, pkt.received_at))
+        live.trends.note_peak(INPUT, pkt.received_at, totals[-1])  # as Pipeline.handle does
+    inp = build_view(live, T0 + timedelta(seconds=3))["inverter"]["input"]
+    assert totals[1] > totals[0] == totals[2]
+    assert inp["total_w"] == totals[2]
+    assert (inp["peak_today_w"], inp["peak_today_at"]) == (totals[1], (T0 + timedelta(seconds=1)).isoformat())

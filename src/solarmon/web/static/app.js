@@ -221,14 +221,17 @@ function renderSolar(solar) {
     );
     const ah = c.ah_today === null ? "" : ` · ${c.ah_today} Ah`;
     setText(q(".today"), `Today ${num(c.kwh_today, 1)} kWh${ah}${c.aux_active ? ` · AUX ${c.aux_mode} on` : ""}`);
-    q(".peak").replaceChildren(...(c.peak_today_w
-      ? ["Peak today ", strong(powerText(c.peak_today_w)),
-         ` at ${new Date(c.peak_today_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`]
-      : ["Peak today –"]));
+    q(".peak").replaceChildren(...peakText(c.peak_today_w, c.peak_today_at));
     setAlerts(q(".alerts"), c.errors, []);
     card.classList.toggle("offline", !c.online);
     sparkline(q(".spark"), state.trends[`pv_w:${c.port}`], { min: 0 });
   }
+}
+
+function peakText(w, at) {
+  if (!w) return ["Peak today –"];
+  const when = new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return ["Peak today ", strong(powerText(w)), ` at ${when}`];
 }
 
 function strong(text) {
@@ -275,6 +278,7 @@ function renderInverter(inv) {
   setBadge($("inv-mode"), inv.online ? inv.mode : "Offline", inv.online ? modeClass(inv.mode) : "red");
   const input = inv.input || { total_w: 0, solar_w: 0, generator_w: 0, battery_w: 0 };
   setBig($("inv-in"), $("inv-in-unit"), input.total_w);
+  $("inv-peak").replaceChildren(...peakText(input.peak_today_w, input.peak_today_at));
   const src = [["solar", "Solar", input.solar_w], ["gen", "Generator", input.generator_w], ["battery", "Battery", input.battery_w]];
   const srcKey = JSON.stringify(src);
   const sources = $("inv-sources");
