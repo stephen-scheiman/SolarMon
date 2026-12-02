@@ -4,8 +4,8 @@ Sampled once per data packet (about 1 Hz). Seeded from the database at start-up,
 sparklines aren't empty after a restart.
 
 Also tracks, for the local day: the highest PV output per charge controller, the inverter's
-highest total input, the generator's highest output and the highest load, each with when it
-happened, plus the loads' energy and average. All are seeded from today's stored readings, so
+highest total input, the generator's highest output, the highest load and the battery's
+highest charge and discharge, each with when it happened, plus the loads' energy and average. All are seeded from today's stored readings, so
 a restart doesn't lose them.
 """
 
@@ -22,6 +22,8 @@ WINDOW = timedelta(minutes=15)
 INPUT = "input"  # peak key for the inverter's total input (solar + generator + battery discharge)
 GENERATOR = "generator"  # peak key for the generator's output (only while the Radian is using it)
 LOADS = "loads"  # peak key for the AC loads (the inverter's total load power)
+BATTERY_IN = "battery_in"  # peak key for the battery's charging power (shunt, positive)
+BATTERY_OUT = "battery_out"  # peak key for its discharging power (stored as a positive number)
 
 
 def local_day(t: datetime) -> date:
@@ -106,6 +108,10 @@ class Trends:
                 bs = battery_status(r, settings)
                 if bs.power_w is not None:
                     out["battery_w"] = bs.power_w
+                    if bs.power_w > 0:
+                        self.note_peak(BATTERY_IN, packet.received_at, round(bs.power_w))
+                    elif bs.power_w < 0:
+                        self.note_peak(BATTERY_OUT, packet.received_at, round(-bs.power_w))
             elif isinstance(r, InverterReading):
                 out["load_w"] = r.total_load_power_w
                 self.note_peak(LOADS, packet.received_at, r.total_load_power_w)
@@ -190,6 +196,13 @@ def seed_from_db(trends: Trends, conninfo: dict, now: datetime | None = None) ->
             "ORDER BY total_load_power_w DESC, ts LIMIT 1",
             (midnight,),
         ).fetchall()
+        for key, sql in ((BATTERY_IN, "battery_power_w > 0 ORDER BY battery_power_w DESC"),
+                         (BATTERY_OUT, "battery_power_w < 0 ORDER BY battery_power_w")):
+            peaks += conn.execute(
+                f"SELECT %s, ts, abs(battery_power_w) FROM battery_monitor_readings "
+                f"WHERE ts >= %s AND {sql}, ts LIMIT 1",
+                (key, midnight),
+            ).fetchall()
         load_sum, load_n = conn.execute(
             "SELECT coalesce(sum(total_load_power_w), 0), count(*) FROM inverter_readings WHERE ts >= %s",
             (midnight,),

@@ -287,3 +287,16 @@ def test_load_energy_resets_at_midnight_and_counts_seeded_samples():
     t.note_load(T0 + timedelta(days=1), 500)
     t.note_load(T0, 9000)  # late packet from the day before: ignored
     assert t.load_today(T0 + timedelta(days=1)) == (0.0, 500)
+
+
+def test_battery_reports_todays_peak_charge_and_discharge(settings):
+    discharging = LIVE.replace(",000,00,08>", ",000,08,08>")  # shunt A negative
+    harder = LIVE.replace("<04,4,0221,", "<04,4,0300,")  # charging at 30.0 A
+    live = live_state(settings, discharging, LIVE)
+    b = build_view(live, T0 + timedelta(seconds=2))["battery"]
+    assert b["peak_in_today_w"] == round(22.1 * 53.4) and b["peak_out_today_w"] == round(22.1 * 53.4)
+    assert b["peak_out_today_at"] == T0.isoformat()
+    assert b["peak_in_today_at"] == (T0 + timedelta(seconds=1)).isoformat()
+    live = live_state(settings, LIVE, harder, LIVE)
+    b = build_view(live, T0 + timedelta(seconds=3))["battery"]
+    assert b["peak_in_today_w"] == round(30.0 * 53.4) and b["peak_out_today_w"] is None

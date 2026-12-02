@@ -9,7 +9,7 @@ from ..config import Settings
 from ..decoder import BatteryMonitorReading, ChargeControllerReading, InverterReading
 from ..derived import battery_status, format_hours, visible_shunts, voltage_band
 from ..hub import Hub
-from .trends import GENERATOR, INPUT, LOADS, Trends
+from .trends import BATTERY_IN, BATTERY_OUT, GENERATOR, INPUT, LOADS, Trends
 
 FLOW_THRESHOLD_W = 5  # below this a line is drawn idle
 RECENT_EVENTS = 50  # newest events sent to the dashboard (the card scrolls past ~16)
@@ -313,6 +313,11 @@ def build_view(live: LiveState, now: datetime, include_trends: bool = False) -> 
         peak = live.trends.peak_today(INPUT, now)
         inverter["input"]["peak_today_w"] = peak[0] if peak else None
         inverter["input"]["peak_today_at"] = _iso(peak[1]) if peak else None
+    if battery.get("present"):
+        for key, name in ((BATTERY_IN, "peak_in"), (BATTERY_OUT, "peak_out")):
+            peak = live.trends.peak_today(key, now)
+            battery[f"{name}_today_w"] = peak[0] if peak else None
+            battery[f"{name}_today_at"] = _iso(peak[1]) if peak else None
     if generator.get("present"):
         peak = live.trends.peak_today(GENERATOR, now)
         generator["peak_today_w"] = peak[0] if peak else None

@@ -233,6 +233,8 @@ def test_trends_seed_todays_peak(instance, settings, conn):
     load_w = next(r for r in decode_packet(LIVE, t0, "x").readings if isinstance(r, InverterReading)).total_load_power_w
     assert trends.peak_today("loads", now())[0] == load_w
     assert trends.load_today(now()) == (round(2 * load_w / 3.6e6, 2), load_w)  # two readings
+    assert trends.peak_today("battery_in", now())[0] == round(22.1 * 53.4)
+    assert trends.peak_today("battery_out", now()) is None
 
 
 def test_trends_seed_todays_generator_peak(instance, settings, conn):

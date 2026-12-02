@@ -267,6 +267,11 @@ function renderBattery(b) {
   setText($("bat-eta"), b.eta || "");
   // Today's energy in and out, as counted by the battery monitor (its day resets at its own midnight)
   const kwhIn = b.today?.todays_net_input_kwh?.value, kwhOut = b.today?.todays_net_output_kwh?.value;
+  const when = (at) => new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const peaks = [];
+  if (b.peak_in_today_w) peaks.push("in ", strong(powerText(b.peak_in_today_w)), ` at ${when(b.peak_in_today_at)}`);
+  if (b.peak_out_today_w) peaks.push(peaks.length ? " · out " : "out ", strong(powerText(b.peak_out_today_w)), ` at ${when(b.peak_out_today_at)}`);
+  $("bat-peak").replaceChildren(...(peaks.length ? ["Peak today ", ...peaks] : ["Peak today –"]));
   setText($("bat-today"), kwhIn == null && kwhOut == null ? "" : `Today in ${num(kwhIn, 1)} kWh · out ${num(kwhOut, 1)} kWh`);
   card.classList.toggle("offline", !b.online);
   card.classList.toggle("has-error", !!(b.band && (b.band.key === "critical" || b.band.key === "over")));
