@@ -229,6 +229,10 @@ def test_trends_seed_todays_peak(instance, settings, conn):
     watts, at = trends.peak_today(INPUT, now())
     assert watts == total_input_w(live, t0) and abs((at - t0).total_seconds()) < 1
     assert trends.peak_today("generator", now()) is None  # it didn't run
+    from solarmon.decoder import InverterReading
+    load_w = next(r for r in decode_packet(LIVE, t0, "x").readings if isinstance(r, InverterReading)).total_load_power_w
+    assert trends.peak_today("loads", now())[0] == load_w
+    assert trends.load_today(now()) == (round(2 * load_w / 3.6e6, 2), load_w)  # two readings
 
 
 def test_trends_seed_todays_generator_peak(instance, settings, conn):

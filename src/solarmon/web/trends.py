@@ -3,9 +3,10 @@
 Sampled once per data packet (about 1 Hz). Seeded from the database at start-up, so the
 sparklines aren't empty after a restart.
 
-Also tracks today's highest PV output per charge controller, the inverter's highest total
-input and the generator's highest output (local day), with when each happened; seeded from today's stored readings, so a restart
-doesn't lose them.
+Also tracks, for the local day: the highest PV output per charge controller, the inverter's
+highest total input, the generator's highest output and the highest load, each with when it
+happened, plus the loads' energy and average. All are seeded from today's stored readings, so
+a restart doesn't lose them.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from ..derived import battery_status
 WINDOW = timedelta(minutes=15)
 INPUT = "input"  # peak key for the inverter's total input (solar + generator + battery discharge)
 GENERATOR = "generator"  # peak key for the generator's output (only while the Radian is using it)
+LOADS = "loads"  # peak key for the AC loads (the inverter's total load power)
 
 
 def local_day(t: datetime) -> date:
@@ -36,6 +38,28 @@ class Trends:
         self.series: dict[str, deque[tuple[float, float]]] = {}
         self.peaks: dict[int | str, tuple[int, datetime]] = {}  # port or INPUT -> (watts, when), today only
         self.peak_day: date | None = None
+        # Today's loads: sum of the 1-second load readings and how many (energy = sum / 3600 Wh,
+        # as the 1-minute rollup counts it; gaps in the stream add nothing)
+        self.load_sum_w = 0.0
+        self.load_samples = 0
+        self.load_day: date | None = None
+
+    def note_load(self, t: datetime, watts: float | None, samples: int = 1) -> None:
+        if watts is None:
+            return
+        day = local_day(t)
+        if self.load_day is None or day > self.load_day:
+            self.load_day, self.load_sum_w, self.load_samples = day, 0.0, 0
+        elif day < self.load_day:
+            return
+        self.load_sum_w += watts
+        self.load_samples += samples
+
+    def load_today(self, now: datetime) -> tuple[float, int] | None:
+        """(kWh, average W) for the loads today, or None before any reading today."""
+        if self.load_day != local_day(now) or not self.load_samples:
+            return None
+        return round(self.load_sum_w / 3.6e6, 2), round(self.load_sum_w / self.load_samples)
 
     def note_peak(self, port: int | str, t: datetime, watts: int | None) -> None:
         if watts is None:
@@ -84,6 +108,8 @@ class Trends:
                     out["battery_w"] = bs.power_w
             elif isinstance(r, InverterReading):
                 out["load_w"] = r.total_load_power_w
+                self.note_peak(LOADS, packet.received_at, r.total_load_power_w)
+                self.note_load(packet.received_at, r.total_load_power_w)
         if charge_total is not None:
             out["charge_w"] = charge_total
         for k, v in out.items():
@@ -159,8 +185,19 @@ def seed_from_db(trends: Trends, conninfo: dict, now: datetime | None = None) ->
         ).fetchall()
         peaks += conn.execute(INPUT_PEAK_SQL, {"since": midnight}).fetchall()
         peaks += conn.execute(GENERATOR_PEAK_SQL, {"since": midnight}).fetchall()
+        peaks += conn.execute(
+            "SELECT 'loads', ts, total_load_power_w FROM inverter_readings WHERE ts >= %s "
+            "ORDER BY total_load_power_w DESC, ts LIMIT 1",
+            (midnight,),
+        ).fetchall()
+        load_sum, load_n = conn.execute(
+            "SELECT coalesce(sum(total_load_power_w), 0), count(*) FROM inverter_readings WHERE ts >= %s",
+            (midnight,),
+        ).fetchone()
     for port, ts, watts in peaks:
         trends.note_peak(port, ts, watts)
+    if load_n:
+        trends.note_load(now or datetime.now(timezone.utc), float(load_sum), int(load_n))
     for ts, key, value in sorted(rows, key=lambda r: r[0]):
         if value is not None:
             trends.add(key, ts, value)

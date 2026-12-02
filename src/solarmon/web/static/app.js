@@ -356,6 +356,8 @@ function renderLoads(l) {
   if (!l.present) return;
   setBig($("load-w"), $("load-w-unit"), l.power_w);
   setText($("load-legs"), l.legs.map((x) => `${x.name} ${powerText(x.load_w)}`).join(" · "));
+  setText($("load-today"), l.kwh_today === null ? "Today –" : `Today ${num(l.kwh_today, 1)} kWh · avg ${powerText(l.avg_today_w)}`);
+  $("load-peak").replaceChildren(...peakText(l.peak_today_w, l.peak_today_at));
   sparkline($("spark-load"), state.trends.load_w, { min: 0 });
 }
 

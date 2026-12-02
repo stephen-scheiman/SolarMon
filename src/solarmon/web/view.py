@@ -9,7 +9,7 @@ from ..config import Settings
 from ..decoder import BatteryMonitorReading, ChargeControllerReading, InverterReading
 from ..derived import battery_status, format_hours, visible_shunts, voltage_band
 from ..hub import Hub
-from .trends import GENERATOR, INPUT, Trends
+from .trends import GENERATOR, INPUT, LOADS, Trends
 
 FLOW_THRESHOLD_W = 5  # below this a line is drawn idle
 RECENT_EVENTS = 50  # newest events sent to the dashboard (the card scrolls past ~16)
@@ -338,6 +338,11 @@ def build_view(live: LiveState, now: datetime, include_trends: bool = False) -> 
         "events": [e.to_dict() for e in reversed(list(live.hub.events)[-RECENT_EVENTS:])],
         "sample": {"t": live.last_sample_at.timestamp(), "values": live.last_sample} if live.last_sample_at else None,
     }
+    peak = live.trends.peak_today(LOADS, now)
+    view["loads"]["peak_today_w"] = peak[0] if peak else None
+    view["loads"]["peak_today_at"] = _iso(peak[1]) if peak else None
+    today = live.trends.load_today(now)
+    view["loads"]["kwh_today"], view["loads"]["avg_today_w"] = today if today else (None, None)
     if include_trends:
         view["trends"] = live.trends.export()
         view["trend_window_s"] = live.trends.window.total_seconds()

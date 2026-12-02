@@ -266,3 +266,24 @@ def test_generator_reports_todays_peak_only_when_it_ran(settings):
     assert g["power_w"] == 0
     assert g["peak_today_w"] == 12 * 240 + 8 * 241
     assert g["peak_today_at"] == (T0 + timedelta(seconds=2)).isoformat()
+
+
+def test_loads_report_todays_peak(settings):
+    busier = LIVE.replace("<01,6,01,", "<01,6,09,", 1)  # L1 inverting 9 A
+    live = live_state(settings, LIVE, busier, LIVE)
+    loads = build_view(live, T0 + timedelta(seconds=3))["loads"]
+    assert loads["power_w"] == 245 and loads["peak_today_w"] == 9 * 122 + 123
+    assert loads["avg_today_w"] == round((245 + 9 * 122 + 123 + 245) / 3)
+    assert loads["kwh_today"] == round((245 + 9 * 122 + 123 + 245) / 3.6e6, 2)
+    assert loads["peak_today_at"] == (T0 + timedelta(seconds=1)).isoformat()
+
+
+def test_load_energy_resets_at_midnight_and_counts_seeded_samples():
+    t = Trends()
+    t.note_load(T0, 3_600_000.0, samples=3600)  # an hour at 1 kW, as seeded from the database
+    t.note_load(T0 + timedelta(seconds=1), 1000)
+    assert t.load_today(T0 + timedelta(seconds=2)) == (1.0, 1000)
+    assert t.load_today(T0 + timedelta(days=1)) is None
+    t.note_load(T0 + timedelta(days=1), 500)
+    t.note_load(T0, 9000)  # late packet from the day before: ignored
+    assert t.load_today(T0 + timedelta(days=1)) == (0.0, 500)
