@@ -203,3 +203,19 @@ def test_seed_hub_restores_events_daily_values_and_devices(instance, settings, c
     assert hub.fndc_values[4]["cf_corrected_net_battery_kwh"].value == -14.94
     # devices already in the database aren't reported as newly detected
     assert [e.kind for e in hub.ingest(decode_packet(LIVE, now()))] == []
+
+
+def test_trends_seed_todays_peak(instance, settings, conn):
+    """After a restart, the live cards still know today's peak per controller."""
+    from solarmon.web.trends import Trends, seed_from_db
+    t0 = now() - timedelta(minutes=30)
+    if t0.astimezone().date() != now().astimezone().date():
+        pytest.skip("too close to midnight")
+    brighter = LIVE.replace(",24,19,067,", ",24,25,067,")
+    write(DbWriter(instance.conninfo(), settings),
+          [RawDatagram(t0, "192.168.68.101", brighter), RawDatagram(t0 + timedelta(seconds=1), "192.168.68.101", LIVE)])
+    trends = Trends()
+    seed_from_db(trends, instance.conninfo())
+    watts, at = trends.peak_today(3, now())
+    assert watts == 1675 and abs((at - t0).total_seconds()) < 1
+    assert trends.peak_today(2, now())[0] == 300

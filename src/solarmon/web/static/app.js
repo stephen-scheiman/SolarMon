@@ -221,6 +221,10 @@ function renderSolar(solar) {
     );
     const ah = c.ah_today === null ? "" : ` · ${c.ah_today} Ah`;
     setText(q(".today"), `Today ${num(c.kwh_today, 1)} kWh${ah}${c.aux_active ? ` · AUX ${c.aux_mode} on` : ""}`);
+    q(".peak").replaceChildren(...(c.peak_today_w
+      ? ["Peak today ", strong(powerText(c.peak_today_w)),
+         ` at ${new Date(c.peak_today_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`]
+      : ["Peak today –"]));
     setAlerts(q(".alerts"), c.errors, []);
     card.classList.toggle("offline", !c.online);
     sparkline(q(".spark"), state.trends[`pv_w:${c.port}`], { min: 0 });

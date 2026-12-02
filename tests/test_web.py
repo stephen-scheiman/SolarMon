@@ -208,3 +208,22 @@ def test_generator_start_without_battery_monitor_uses_inverter_voltage():
     hub.ingest(decode_packet(LIVE.split("<02")[0], T0))  # inverter only
     ev = hub.ingest(decode_packet(STARTING, T0 + timedelta(seconds=1)))
     assert ev[0].description.endswith("generator auto start requested (battery 52.8 V)")
+
+
+def test_controllers_report_todays_peak(settings):
+    """Each controller card gets today's highest PV output and when it happened."""
+    brighter = LIVE.replace(",24,19,067,", ",24,25,067,")  # Post Panels: 25 A × 67 V
+    live = live_state(settings, LIVE, brighter, LIVE)
+    v = build_view(live, T0 + timedelta(seconds=3))
+    peaks = {c["name"]: (c["pv_power_w"], c["peak_today_w"], c["peak_today_at"]) for c in v["solar"]["controllers"]}
+    assert peaks["Post Panels"] == (1273, 1675, (T0 + timedelta(seconds=1)).isoformat())
+    assert peaks["Shop Panels"] == (300, 300, T0.isoformat())
+    # The next local day starts over
+    assert build_view(live, T0 + timedelta(days=1))["solar"]["controllers"][0]["peak_today_w"] is None
+
+
+def test_peak_ignores_late_packets_from_yesterday():
+    t = Trends()
+    t.note_peak(3, T0 + timedelta(days=1), 500)
+    t.note_peak(3, T0, 2000)
+    assert t.peak_today(3, T0 + timedelta(days=1))[0] == 500

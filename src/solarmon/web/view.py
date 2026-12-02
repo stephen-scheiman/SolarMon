@@ -68,10 +68,11 @@ def _status(live: LiveState, now: datetime) -> dict:
     }
 
 
-def _solar(live: LiveState) -> dict:
+def _solar(live: LiveState, now: datetime) -> dict:
     hub, s = live.hub, live.settings
     ccs = []
     for r in hub.readings_of(ChargeControllerReading):
+        peak = live.trends.peak_today(r.port, now)
         ccs.append(
             {
                 "port": r.port,
@@ -85,6 +86,8 @@ def _solar(live: LiveState) -> dict:
                 "charge_power_w": r.charge_power_w,
                 "battery_voltage_v": r.battery_voltage_v,
                 "kwh_today": r.daily_energy_kwh,
+                "peak_today_w": peak[0] if peak else None,
+                "peak_today_at": _iso(peak[1]) if peak else None,
                 "ah_today": r.daily_amp_hours,
                 "aux_mode": r.aux_mode,
                 "aux_active": r.aux_active,
@@ -283,7 +286,7 @@ def _add_modbus(live: LiveState, now: datetime, inverter: dict, generator: dict)
 
 
 def build_view(live: LiveState, now: datetime, include_trends: bool = False) -> dict:
-    solar = _solar(live)
+    solar = _solar(live, now)
     battery = _battery(live)
     inverter = _inverter(live)
     generator = _generator(live)
