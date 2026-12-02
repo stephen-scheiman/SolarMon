@@ -98,7 +98,7 @@ main { padding: 8px clamp(16px, 3vw, 40px) 24px; max-width: 1500px; margin: 0 au
 .flow {
   position: relative;
   display: grid;
-  /* solar → [inverter over battery] ← generator / → loads: the inverter is the hub */
+  /* inputs (solar, generator) → [inverter over battery] → loads: the inverter is the hub */
   grid-template-columns: minmax(240px, 1fr) minmax(320px, 1.25fr) minmax(230px, 1fr);
   column-gap: clamp(56px, 6vw, 110px);
   align-items: start;

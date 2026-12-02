@@ -231,7 +231,7 @@ def test_peak_ignores_late_packets_from_yesterday():
 
 
 def test_inverter_reports_todays_peak_input(settings):
-    from solarmon.web.view import INPUT, total_input_w
+    from solarmon.web.view import note_peaks, total_input_w
     brighter = LIVE.replace(",24,19,067,", ",34,25,067,")  # Post Panels charging harder
     live = LiveState(hub=Hub(names=settings.device_names), settings=settings, trends=Trends())
     totals = []
@@ -240,8 +240,29 @@ def test_inverter_reports_todays_peak_input(settings):
         live.hub.ingest(pkt)
         live.trends.sample(pkt, settings)
         totals.append(total_input_w(live, pkt.received_at))
-        live.trends.note_peak(INPUT, pkt.received_at, totals[-1])  # as Pipeline.handle does
+        note_peaks(live, pkt.received_at)  # as Pipeline.handle does
     inp = build_view(live, T0 + timedelta(seconds=3))["inverter"]["input"]
     assert totals[1] > totals[0] == totals[2]
     assert inp["total_w"] == totals[2]
     assert (inp["peak_today_w"], inp["peak_today_at"]) == (totals[1], (T0 + timedelta(seconds=1)).isoformat())
+
+
+def test_generator_reports_todays_peak_only_when_it_ran(settings):
+    from solarmon.web.view import note_peaks
+    live = LiveState(hub=Hub(names=settings.device_names), settings=settings, trends=Trends())
+
+    def feed(payload, t):
+        pkt = decode_packet(payload, t, "192.168.68.101")
+        live.hub.ingest(pkt)
+        live.trends.sample(pkt, settings)
+        note_peaks(live, t)
+
+    feed(LIVE, T0)
+    assert build_view(live, T0)["generator"]["peak_today_w"] is None  # hasn't run today
+    feed(GEN, T0 + timedelta(seconds=1))
+    feed(GEN.replace(",08,00,000,240,", ",12,00,000,240,", 1), T0 + timedelta(seconds=2))  # L1 buying 12 A
+    feed(LIVE, T0 + timedelta(seconds=3))
+    g = build_view(live, T0 + timedelta(seconds=4))["generator"]
+    assert g["power_w"] == 0
+    assert g["peak_today_w"] == 12 * 240 + 8 * 241
+    assert g["peak_today_at"] == (T0 + timedelta(seconds=2)).isoformat()

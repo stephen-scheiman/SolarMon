@@ -344,6 +344,10 @@ function renderGenerator(g) {
   else sub = "No generator output";
   if (how && (g.running || g.available)) sub = `${how} · ${sub}`;
   setText($("gen-sub"), sub);
+  // Only on days it has run
+  const peak = $("gen-peak");
+  peak.hidden = !g.peak_today_w;
+  if (g.peak_today_w) peak.replaceChildren(...peakText(g.peak_today_w, g.peak_today_at));
 }
 
 function renderLoads(l) {
@@ -495,14 +499,16 @@ function anchor(el, side, frac, box) {
 }
 
 function wireEnds(flow, box, ccIndex, ccCount) {
+  // Inputs enter the inverter's left side, spread top to bottom: each controller, then the generator.
+  const slots = ccCount + 2;
   const from = nodeEl(flow.from);
   const to = nodeEl(flow.to);
   if (!from || !to || from.hidden || to.hidden || from.closest("[hidden]") || to.closest("[hidden]")) return null;
   switch (flow.id.startsWith("cc") ? "cc" : flow.id) {
-    case "cc": return [anchor(from, "right", 0.5, box), anchor(to, "left", (ccIndex + 1) / (ccCount + 1), box)];
+    case "cc": return [anchor(from, "right", 0.5, box), anchor(to, "left", (ccIndex + 1) / slots, box)];
     case "inverter-battery": return [anchorV(from, "bottom", box), anchorV(to, "top", box), "v"];
-    case "inverter-loads": return [anchor(from, "right", 0.7, box), anchor(to, "left", 0.5, box)];
-    case "generator-inverter": return [anchor(from, "left", 0.5, box), anchor(to, "right", 0.3, box)];
+    case "inverter-loads": return [anchor(from, "right", 0.5, box), anchor(to, "left", 0.5, box)];
+    case "generator-inverter": return [anchor(from, "right", 0.5, box), anchor(to, "left", (ccCount + 1) / slots, box)];
     default: return null;
   }
 }

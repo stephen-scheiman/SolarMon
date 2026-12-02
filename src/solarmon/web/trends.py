@@ -3,8 +3,8 @@
 Sampled once per data packet (about 1 Hz). Seeded from the database at start-up, so the
 sparklines aren't empty after a restart.
 
-Also tracks today's highest PV output per charge controller and the inverter's highest total
-input (local day), with when each happened; seeded from today's stored readings, so a restart
+Also tracks today's highest PV output per charge controller, the inverter's highest total
+input and the generator's highest output (local day), with when each happened; seeded from today's stored readings, so a restart
 doesn't lose them.
 """
 
@@ -19,6 +19,7 @@ from ..derived import battery_status
 
 WINDOW = timedelta(minutes=15)
 INPUT = "input"  # peak key for the inverter's total input (solar + generator + battery discharge)
+GENERATOR = "generator"  # peak key for the generator's output (only while the Radian is using it)
 
 
 def local_day(t: datetime) -> date:
@@ -107,21 +108,27 @@ class Trends:
 # The inverter's total input per packet, as view._inverter_input works it out: the controllers'
 # charge power, plus generator power while the Radian is using it (buy current × input volts,
 # or output volts without a reading), plus the battery's discharge.
-INPUT_PEAK_SQL = """
-WITH cc AS (
-    SELECT ts, sum(charge_power_w) w FROM charge_controller_readings WHERE ts >= %(since)s GROUP BY ts
-), inv AS (
+GEN_W_SQL = """
     SELECT ts, CASE WHEN ac_mode_code = 2 THEN
             coalesce(l1_buy_current_a * coalesce(nullif(coalesce(l1_gen_input_v, l1_grid_input_v), 0), l1_output_v), 0)
           + coalesce(l2_buy_current_a * coalesce(nullif(coalesce(l2_gen_input_v, l2_grid_input_v), 0), l2_output_v), 0)
         ELSE 0 END w
     FROM inverter_readings WHERE ts >= %(since)s
-), bm AS (
+"""
+INPUT_PEAK_SQL = """
+WITH cc AS (
+    SELECT ts, sum(charge_power_w) w FROM charge_controller_readings WHERE ts >= %(since)s GROUP BY ts
+), inv AS (""" + GEN_W_SQL + """), bm AS (
     SELECT ts, greatest(0, -battery_power_w) w FROM battery_monitor_readings WHERE ts >= %(since)s
 )
 SELECT 'input', inv.ts, round(coalesce(cc.w, 0) + inv.w + coalesce(bm.w, 0))::int AS total
 FROM inv LEFT JOIN cc USING (ts) LEFT JOIN bm USING (ts)
 ORDER BY total DESC, inv.ts LIMIT 1
+"""
+
+
+GENERATOR_PEAK_SQL = """
+SELECT 'generator', ts, round(w)::int FROM (""" + GEN_W_SQL + """) g WHERE w > 0 ORDER BY w DESC, ts LIMIT 1
 """
 
 
@@ -151,6 +158,7 @@ def seed_from_db(trends: Trends, conninfo: dict, now: datetime | None = None) ->
             (midnight,),
         ).fetchall()
         peaks += conn.execute(INPUT_PEAK_SQL, {"since": midnight}).fetchall()
+        peaks += conn.execute(GENERATOR_PEAK_SQL, {"since": midnight}).fetchall()
     for port, ts, watts in peaks:
         trends.note_peak(port, ts, watts)
     for ts, key, value in sorted(rows, key=lambda r: r[0]):

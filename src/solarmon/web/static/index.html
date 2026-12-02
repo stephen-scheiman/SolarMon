@@ -30,13 +30,19 @@
     <section class="flow" id="flow">
       <svg class="wires" id="wires" aria-hidden="true"></svg>
 
-      <div class="col solar">
+      <div class="col solar inputs">
         <div class="solar-total" id="solar-total">
           <span class="kicker">Solar</span>
           <span class="solar-total-w"><span id="solar-w">–</span><span class="unit" id="solar-w-unit"></span></span>
           <span class="muted" id="solar-kwh"></span>
         </div>
         <div id="cc-list" class="cc-list"></div>
+        <article class="card generator" id="node-generator">
+          <header><span class="kicker" id="gen-label">Generator</span><span class="badge" id="gen-status"></span></header>
+          <div class="hero compact"><span id="gen-w" class="big">–</span><span class="unit" id="gen-w-unit"></span></div>
+          <p class="sub" id="gen-sub"></p>
+          <p class="sub" id="gen-peak" hidden></p>
+        </article>
       </div>
 
 
@@ -84,11 +90,6 @@
       </div>
 
       <div class="col right">
-        <article class="card generator" id="node-generator">
-          <header><span class="kicker" id="gen-label">Generator</span><span class="badge" id="gen-status"></span></header>
-          <div class="hero compact"><span id="gen-w" class="big">–</span><span class="unit" id="gen-w-unit"></span></div>
-          <p class="sub" id="gen-sub"></p>
-        </article>
         <article class="card loads" id="node-loads">
           <header><span class="kicker">Loads</span></header>
           <div class="hero"><span id="load-w" class="big">–</span><span class="unit" id="load-w-unit"></span></div>

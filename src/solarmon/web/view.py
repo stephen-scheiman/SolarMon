@@ -9,7 +9,7 @@ from ..config import Settings
 from ..decoder import BatteryMonitorReading, ChargeControllerReading, InverterReading
 from ..derived import battery_status, format_hours, visible_shunts, voltage_band
 from ..hub import Hub
-from .trends import INPUT, Trends
+from .trends import GENERATOR, INPUT, Trends
 
 FLOW_THRESHOLD_W = 5  # below this a line is drawn idle
 RECENT_EVENTS = 50  # newest events sent to the dashboard (the card scrolls past ~16)
@@ -278,6 +278,17 @@ def total_input_w(live: LiveState, at: datetime) -> int | None:
     return _inverter_input(_solar(live, at), _battery(live), _generator(live))["total_w"]
 
 
+def note_peaks(live: LiveState, at: datetime) -> None:
+    """After each packet: update today's peak inverter input and generator output.
+    (The controllers' peaks are noted by Trends.sample.)"""
+    if not live.hub.readings_of(InverterReading):
+        return
+    gen = _generator(live)
+    live.trends.note_peak(INPUT, at, _inverter_input(_solar(live, at), _battery(live), gen)["total_w"])
+    if gen["running"] and gen["power_w"] > 0:
+        live.trends.note_peak(GENERATOR, at, gen["power_w"])
+
+
 def _add_modbus(live: LiveState, now: datetime, inverter: dict, generator: dict) -> None:
     """Values only Modbus has: generator frequency, and the Radian's module temperatures."""
     m = live.modbus.fresh(now) if live.modbus is not None else None
@@ -302,6 +313,10 @@ def build_view(live: LiveState, now: datetime, include_trends: bool = False) -> 
         peak = live.trends.peak_today(INPUT, now)
         inverter["input"]["peak_today_w"] = peak[0] if peak else None
         inverter["input"]["peak_today_at"] = _iso(peak[1]) if peak else None
+    if generator.get("present"):
+        peak = live.trends.peak_today(GENERATOR, now)
+        generator["peak_today_w"] = peak[0] if peak else None
+        generator["peak_today_at"] = _iso(peak[1]) if peak else None
     _add_modbus(live, now, inverter, generator)
     view = {
         "status": _status(live, now),

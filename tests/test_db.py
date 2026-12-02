@@ -228,3 +228,19 @@ def test_trends_seed_todays_peak(instance, settings, conn):
     live.hub.ingest(decode_packet(brighter, t0, "192.168.68.101"))
     watts, at = trends.peak_today(INPUT, now())
     assert watts == total_input_w(live, t0) and abs((at - t0).total_seconds()) < 1
+    assert trends.peak_today("generator", now()) is None  # it didn't run
+
+
+def test_trends_seed_todays_generator_peak(instance, settings, conn):
+    from solarmon.web.trends import GENERATOR, Trends, seed_from_db
+    t0 = now() - timedelta(minutes=30)
+    if t0.astimezone().date() != now().astimezone().date():
+        pytest.skip("too close to midnight")
+    # Generator running: AC mode 02, 240 V on GEN, buying 8 A per leg
+    gen = ("[0090EA-E0FC3F]<01,6,02,05,08,00,000,240,121,02,05,08,00,000,241,121,03,000,02,544,076,000>"
+           "<04,4,0400,0002,0002,08,00039,544,047,000,00,08>")
+    write(DbWriter(instance.conninfo(), settings), [RawDatagram(t0, "192.168.68.101", gen)])
+    trends = Trends()
+    seed_from_db(trends, instance.conninfo())
+    watts, at = trends.peak_today(GENERATOR, now())
+    assert watts == 8 * 240 + 8 * 241 and abs((at - t0).total_seconds()) < 1
