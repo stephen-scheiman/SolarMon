@@ -265,6 +265,9 @@ function renderBattery(b) {
   setText($("bat-w"), b.power_w === null ? "–" : `${b.power_w > 0 ? "+" : ""}${powerText(b.power_w)}`);
   setText($("bat-ah"), b.remaining_ah === null ? "–" : `${Math.round(b.remaining_ah)} / ${Math.round(b.capacity_ah)} Ah`);
   setText($("bat-eta"), b.eta || "");
+  // Today's energy in and out, as counted by the battery monitor (its day resets at its own midnight)
+  const kwhIn = b.today?.todays_net_input_kwh?.value, kwhOut = b.today?.todays_net_output_kwh?.value;
+  setText($("bat-today"), kwhIn == null && kwhOut == null ? "" : `Today in ${num(kwhIn, 1)} kWh · out ${num(kwhOut, 1)} kWh`);
   card.classList.toggle("offline", !b.online);
   card.classList.toggle("has-error", !!(b.band && (b.band.key === "critical" || b.band.key === "over")));
   sparkline($("spark-battery"), state.trends.battery_w, { zero: true });
