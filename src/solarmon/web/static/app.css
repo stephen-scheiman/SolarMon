@@ -98,16 +98,16 @@ main { padding: 8px clamp(16px, 3vw, 40px) 24px; max-width: 1500px; margin: 0 au
 .flow {
   position: relative;
   display: grid;
-  /* inputs (solar, generator) → [inverter over battery] → loads: the inverter is the hub */
+  /* inputs (solar, generator) → inverter → battery and loads: the inverter is the hub, centered */
   grid-template-columns: minmax(240px, 1fr) minmax(320px, 1.25fr) minmax(230px, 1fr);
   column-gap: clamp(56px, 6vw, 110px);
-  align-items: start;
+  align-items: center;
   padding: 8px 0 28px;
 }
 .col { display: flex; flex-direction: column; gap: 22px; position: relative; z-index: 1; }
 .cc-list { display: flex; flex-direction: column; gap: 22px; }
 .col.center { gap: 64px; } /* room for the inverter ↔ battery line and its label */
-.col.right { padding-top: 40px; }
+.col.right { padding-top: 0; }
 
 .wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 0; }
 
@@ -118,10 +118,16 @@ main { padding: 8px clamp(16px, 3vw, 40px) 24px; max-width: 1500px; margin: 0 au
   .wires { display: none; }
   .col.center { gap: 22px; }
   .col.right { padding-top: 0; }
+  /* two columns: inputs on the left; inverter, then battery and loads, on the right */
+  .flow { align-items: start; }
+  .col.solar { grid-column: 1; grid-row: 1 / 3; }
+  .col.center { grid-column: 2; grid-row: 1; }
+  .col.right { grid-column: 2; grid-row: 2; }
   .lower { grid-template-columns: 1fr; }
 }
 @media (max-width: 640px) {
   .flow { grid-template-columns: 1fr; }
+  .col.solar, .col.center, .col.right { grid-column: auto; grid-row: auto; }
 }
 
 /* -------------------------------------------------------------------- cards */

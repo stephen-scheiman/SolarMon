@@ -511,8 +511,8 @@ function wireEnds(flow, box, ccIndex, ccCount) {
   if (!from || !to || from.hidden || to.hidden || from.closest("[hidden]") || to.closest("[hidden]")) return null;
   switch (flow.id.startsWith("cc") ? "cc" : flow.id) {
     case "cc": return [anchor(from, "right", 0.5, box), anchor(to, "left", (ccIndex + 1) / slots, box)];
-    case "inverter-battery": return [anchorV(from, "bottom", box), anchorV(to, "top", box), "v"];
-    case "inverter-loads": return [anchor(from, "right", 0.5, box), anchor(to, "left", 0.5, box)];
+    case "inverter-battery": return [anchor(from, "right", 0.35, box), anchor(to, "left", 0.5, box)];
+    case "inverter-loads": return [anchor(from, "right", 0.65, box), anchor(to, "left", 0.5, box)];
     case "generator-inverter": return [anchor(from, "right", 0.5, box), anchor(to, "left", (ccCount + 1) / slots, box)];
     default: return null;
   }
