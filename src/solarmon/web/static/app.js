@@ -313,9 +313,10 @@ function renderInverter(inv) {
       }),
     );
   }
-  const flags = [`Battery ${num(inv.battery_voltage_v, 1)} V`, `AUX ${inv.aux_on ? "on" : "off"}`];
-  if (inv.relay_on !== null) flags.push(`relay ${inv.relay_on ? "on" : "off"}`);
-  flags.push(`${inv.nominal_vac} Vac`);
+  // The AUX output is unused and the nominal 120 Vac never changes, so neither is shown.
+  // The relay output drives the generator's automatic start (AGS).
+  const flags = [`Battery ${num(inv.battery_voltage_v, 1)} V`];
+  if (inv.relay_on !== null) flags.push(`AGS ${inv.relay_on ? "on" : "off"}`);
   // Power-module temperatures (from Modbus): transformer is the one that matters most
   if (inv.temps) flags.push(`Modules ${fahrenheit(inv.temps.left.transformer_c)} / ${fahrenheit(inv.temps.right.transformer_c)} °F`);
   setText($("inv-flags"), flags.join(" · "));
