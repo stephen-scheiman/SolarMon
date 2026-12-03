@@ -108,6 +108,13 @@ main { padding: 8px clamp(16px, 3vw, 40px) 24px; max-width: 1500px; margin: 0 au
 .cc-list { display: flex; flex-direction: column; gap: 22px; }
 .col.center { gap: 64px; } /* room for the inverter ↔ battery line and its label */
 .col.right { padding-top: 0; }
+/* The inputs and the right column share a top and a bottom: the battery starts level with the
+   first charge controller (below the solar heading), and the loads end level with the generator */
+.flow { --solar-head: 2rem; }
+.col.solar, .col.right { align-self: stretch; }
+.col.right { justify-content: space-between; padding-top: calc(var(--solar-head) + 22px); }
+.col.solar .solar-total { height: var(--solar-head); flex-wrap: nowrap; white-space: nowrap; overflow: hidden; }
+.flow .col.right .card.battery { margin-top: 0; }
 
 .wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 0; }
 
@@ -117,6 +124,10 @@ main { padding: 8px clamp(16px, 3vw, 40px) 24px; max-width: 1500px; margin: 0 au
   .wires { display: none; }
   .col.center { gap: 22px; }
   .col.right { padding-top: 0; }
+  .col.solar, .col.right { align-self: auto; }
+  .col.right { justify-content: flex-start; padding-top: 0; }
+  .col.solar .solar-total { height: auto; flex-wrap: wrap; white-space: normal; }
+  .flow .col.right .card.battery { margin-top: 14px; }
   /* two columns: inputs on the left; inverter, then battery and loads, on the right */
   .flow { align-items: start; }
   .col.solar { grid-column: 1; grid-row: 1 / 3; }
@@ -473,6 +484,10 @@ dl.kv dd { margin: 0; overflow-wrap: anywhere; }
   animation: hum 1.6s ease-in-out infinite;
 }
 @keyframes hum { 50% { box-shadow: var(--shadow), 0 0 22px color-mix(in srgb, var(--gen) 35%, transparent); } }
+
+/* The generator and the battery are narrower than their neighbours, centered in their columns */
+.flow .card.generator,
+.flow .card.battery { width: min(100%, max(78%, 250px)); align-self: center; }
 
 /* Inverter: a bolted wall box with heat-sink fins on top */
 .flow .card.inverter {
