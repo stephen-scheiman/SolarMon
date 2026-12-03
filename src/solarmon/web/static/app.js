@@ -37,9 +37,6 @@ function signed(n, digits = 1) {
   const s = Number(n).toFixed(digits);
   return n > 0 ? `+${s}` : s;
 }
-function localTime(iso) {
-  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
-}
 // Temperatures are stored in °C (as the MATE3s reports them) and shown in °F
 function toF(c) {
   return c === null || c === undefined ? null : (c * 9) / 5 + 32;
@@ -179,8 +176,6 @@ function render() {
     () => renderInverter(v.inverter),
     () => renderGenerator(v.generator),
     () => renderLoads(v.loads),
-    () => renderEvents(v.events),
-    () => renderToday(v.battery),
     () => renderFooter(v.status),
   ];
   for (const part of parts) {
@@ -249,10 +244,9 @@ function renderBattery(b) {
   setBadge($("bat-state"), st ? st[0].toUpperCase() + st.slice(1) : "", st === "charging" ? "green" : st === "discharging" ? "amber" : "");
   const soc = b.soc_pct;
   setText($("soc"), soc === null ? "–" : String(soc));
-  // Waterline: the cell's inside runs from y=22 (full) to y=168 (empty); the wave crest sits ~3 units above the line
+  // The whole card is the battery: its liquid rises to the state of charge
   const water = $("soc-water");
-  const level = Math.max(0, Math.min(100, soc ?? 0));
-  water.style.transform = soc === null ? "translateY(170px)" : `translateY(${168 - 146 * level / 100}px)`;
+  water.style.height = `${Math.max(0, Math.min(100, soc ?? 0))}%`;
   water.classList.toggle("low", soc !== null && soc < 15); // red
   water.classList.toggle("mid", soc !== null && soc >= 15 && soc < 30); // amber
   water.classList.toggle("flowing", st === "charging" || st === "discharging");
@@ -275,7 +269,6 @@ function renderBattery(b) {
   setText($("bat-today"), kwhIn == null && kwhOut == null ? "" : `Today in ${num(kwhIn, 1)} kWh · out ${num(kwhOut, 1)} kWh`);
   card.classList.toggle("offline", !b.online);
   card.classList.toggle("has-error", !!(b.band && (b.band.key === "critical" || b.band.key === "over")));
-  sparkline($("spark-battery"), state.trends.battery_w, { zero: true });
 }
 
 function renderInverter(inv) {
@@ -341,6 +334,7 @@ function renderGenerator(g) {
   const card = $("node-generator");
   card.hidden = !g.present;
   if (!g.present) return;
+  card.classList.toggle("running", !!g.running);
   setBadge($("gen-status"), g.status, g.running ? "violet" : (g.available || g.start_requested) ? "amber" : "");
   setBig($("gen-w"), $("gen-w-unit"), g.running ? g.power_w : 0);
   const how = g.start === "auto" ? "Auto start" : g.start === "manual" ? "Manual start" : null;
@@ -367,64 +361,6 @@ function renderLoads(l) {
   setText($("load-today"), l.kwh_today === null ? "Today –" : `Today ${num(l.kwh_today, 1)} kWh · avg ${powerText(l.avg_today_w)}`);
   $("load-peak").replaceChildren(...peakText(l.peak_today_w, l.peak_today_at));
   sparkline($("spark-load"), state.trends.load_w, { min: 0 });
-}
-
-function renderEvents(events) {
-  const ol = $("events");
-  const key = events.map((e) => e.ts + e.description).join("|");
-  if (ol.dataset.key === key) return;
-  ol.dataset.key = key;
-  if (!events.length) {
-    const li = document.createElement("li");
-    li.className = "empty";
-    li.textContent = "Nothing yet. Mode changes, errors and warnings will appear here.";
-    ol.replaceChildren(li);
-    return;
-  }
-  ol.replaceChildren(
-    ...events.map((e) => {
-      const li = document.createElement("li");
-      const t = document.createElement("time");
-      t.dateTime = e.ts;
-      t.textContent = localTime(e.ts);
-      const dot = document.createElement("span");
-      dot.className = `sev ${e.severity}`;
-      const text = document.createElement("span");
-      text.textContent = e.description;
-      li.append(t, dot, text);
-      return li;
-    }),
-  );
-}
-
-const TODAY_ROWS = [
-  ["Net in", ["todays_net_input_ah", "todays_net_input_kwh"]],
-  ["Net out", ["todays_net_output_ah", "todays_net_output_kwh"]],
-  ["Lowest SOC", ["todays_min_soc"]],
-  ["Days since full", ["days_since_full"]],
-];
-function renderToday(b) {
-  const dl = $("today");
-  const today = (b && b.today) || {};
-  const rows = TODAY_ROWS.map(([label, keys]) => {
-    const parts = keys.map((k) => today[k]).filter(Boolean).map((x) => {
-      const digits = x.unit === "kWh" ? 2 : x.unit === "days" ? 1 : 0;
-      return `${Number(x.value).toFixed(digits)} ${x.unit}`;
-    });
-    return [label, parts.length ? parts.join(" · ") : "…"];
-  });
-  const key = JSON.stringify(rows);
-  if (dl.dataset.key === key) return;
-  dl.dataset.key = key;
-  dl.replaceChildren(
-    ...rows.flatMap(([label, value]) => {
-      const dt = document.createElement("dt");
-      dt.textContent = label;
-      const dd = document.createElement("dd");
-      dd.textContent = value;
-      return [dt, dd];
-    }),
-  );
 }
 
 function renderFooter(s) {

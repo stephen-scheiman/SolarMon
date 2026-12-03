@@ -111,7 +111,6 @@ main { padding: 8px clamp(16px, 3vw, 40px) 24px; max-width: 1500px; margin: 0 au
 
 .wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; z-index: 0; }
 
-.lower { display: grid; grid-template-columns: 1.6fr 1fr; gap: 22px; }
 
 @media (max-width: 1080px) {
   .flow { grid-template-columns: 1fr 1fr; row-gap: 22px; column-gap: 22px; align-items: stretch; }
@@ -123,7 +122,6 @@ main { padding: 8px clamp(16px, 3vw, 40px) 24px; max-width: 1500px; margin: 0 au
   .col.solar { grid-column: 1; grid-row: 1 / 3; }
   .col.center { grid-column: 2; grid-row: 1; }
   .col.right { grid-column: 2; grid-row: 2; }
-  .lower { grid-template-columns: 1fr; }
 }
 @media (max-width: 640px) {
   .flow { grid-template-columns: 1fr; }
@@ -193,27 +191,41 @@ body.stale #view-live .card { opacity: 0.55; }
 .solar-total-w { font-size: 1.35rem; font-weight: 680; }
 
 /* ------------------------------------------------------------- battery */
-/* Battery cell with a "waterline" at the state of charge */
-/* The battery grows to fill whatever height the card is stretched to (the grid row) */
+/* The card is the battery: a liquid fills it from the bottom to the state of charge, behind the readings */
 .card.battery { display: flex; flex-direction: column; }
-.soc { position: relative; flex: 1 1 auto; min-height: 230px; max-height: 460px; margin: 4px 0 14px; container-type: size; }
-.cell { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.cell .shell { fill: none; stroke: var(--muted); stroke-opacity: 0.55; stroke-width: 4; }
-.cell .terminal { fill: var(--muted); fill-opacity: 0.55; }
-.cell .ticks line { stroke: var(--muted); stroke-opacity: 0.35; stroke-width: 1.5; }
-.cell .water { color: var(--battery); transform: translateY(170px); transition: transform 0.9s ease, color 0.4s; }
-.cell .water.mid { color: var(--warn); }
-.cell .water.low { color: var(--danger); }
-.cell .wave { fill: currentColor; animation: wave 7s linear infinite; }
-.cell .wave.back { opacity: 0.35; animation-duration: 11s; animation-direction: reverse; }
-.cell .wave.front { opacity: 0.8; }
-.cell .water.flowing .wave { animation-duration: 3s; }
-.cell .water.flowing .wave.back { animation-duration: 4.5s; }
-@keyframes wave { from { transform: translateX(0); } to { transform: translateX(40px); } }
-.soc-text { position: absolute; inset: 12% 0 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-shadow: 0 0 8px var(--panel-solid), 0 0 2px var(--panel-solid); }
-.soc-text .big { font-size: clamp(2.4rem, 12cqh, 4rem); }
-.soc-text .unit { font-size: clamp(0.9rem, 4cqh, 1.4rem); }
-.soc-text small { color: var(--text); font-size: clamp(0.72rem, 3.2cqh, 0.95rem); opacity: 0.8; }
+.card.battery > :not(.bat-fill) { position: relative; z-index: 1; }
+.bat-fill {
+  position: absolute; inset: 0; z-index: 0; overflow: hidden; border-radius: inherit; pointer-events: none;
+  /* level marks at 25, 50 and 75% on the left wall */
+  background:
+    linear-gradient(var(--muted), var(--muted)) left 0 top 25% / 12px 1.5px no-repeat,
+    linear-gradient(var(--muted), var(--muted)) left 0 top 50% / 18px 1.5px no-repeat,
+    linear-gradient(var(--muted), var(--muted)) left 0 top 75% / 12px 1.5px no-repeat;
+  opacity: 1;
+}
+.bat-fill .water {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 0;
+  color: var(--battery); background: currentColor; opacity: 0.2;
+  transition: height 0.9s ease, color 0.4s;
+}
+.bat-fill .water.mid { color: var(--warn); }
+.bat-fill .water.low { color: var(--danger); }
+.bat-fill .wave {
+  position: absolute; left: 0; right: 0; bottom: calc(100% - 1px); height: 12px;
+  background: currentColor;
+  --wave: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 12' preserveAspectRatio='none'%3E%3Cpath d='M0 6 Q10 0 20 6 T40 6 T60 6 T80 6 V12 H0 Z'/%3E%3C/svg%3E");
+  -webkit-mask: var(--wave) repeat-x 0 0 / 80px 12px;
+  mask: var(--wave) repeat-x 0 0 / 80px 12px;
+  animation: wave 7s linear infinite;
+}
+.bat-fill .wave.back { opacity: 0.5; animation-duration: 11s; animation-direction: reverse; -webkit-mask-position: 40px 0; mask-position: 40px 0; }
+.bat-fill .water.flowing .wave { animation-duration: 3s; }
+.bat-fill .water.flowing .wave.back { animation-duration: 4.5s; }
+@keyframes wave { from { -webkit-mask-position-x: 0; mask-position-x: 0; } to { -webkit-mask-position-x: 80px; mask-position-x: 80px; } }
+.soc { display: flex; flex-direction: column; align-items: center; justify-content: center; flex: 1 1 auto; min-height: 150px; margin: 4px 0 10px; }
+.soc .big { font-size: 3.6rem; }
+.soc .unit { font-size: 1.3rem; }
+.soc small { color: var(--text); font-size: 0.85rem; opacity: 0.8; }
 
 .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }
 .stats > div { display: flex; flex-direction: column; }
@@ -261,18 +273,10 @@ body.stale #view-live .card { opacity: 0.55; }
 .flow-label.idle { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
-  .pill-live .dot, .cell .wave { animation: none; }
+  .pill-live .dot, .bat-fill .wave { animation: none; }
 }
 
-/* --------------------------------------------------------------- lower */
-.event-list { list-style: none; margin: 0; padding: 0; max-height: 520px; overflow: auto; }
-.event-list li { display: grid; grid-template-columns: max-content 10px 1fr; gap: 10px; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--border); font-size: 0.9rem; }
-.event-list li:first-child { border-top: 0; }
-.event-list time { color: var(--muted); font-size: 0.82rem; }
-.event-list .sev { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); align-self: center; }
-.event-list .sev.warning { background: var(--warn); }
-.event-list .sev.error { background: var(--danger); }
-.event-list .empty { display: block; color: var(--muted); }
+/* ------------------------------------------------------- label/value lists */
 
 .today-list { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0; }
 .today-list dt { color: var(--muted); font-size: 0.88rem; }
@@ -391,3 +395,208 @@ button.more {
 dl.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; font-size: 0.88rem; }
 dl.kv dt { color: var(--muted); }
 dl.kv dd { margin: 0; overflow-wrap: anywhere; }
+
+/* ============================================================ card shapes */
+/* On the Live flow, each card is drawn as the thing it measures: charge controllers
+   as solar panels, the generator as a standby enclosure, the inverter as a wall box,
+   the battery with terminals and the loads as a house. Decoration stays outside the
+   text, in borders, backgrounds and pseudo-elements, so the readings are unchanged. */
+:root {
+  --pv-cell: #0d1a33;
+  --pv-line: rgba(120, 160, 255, 0.13);
+  --pv-glare: rgba(255, 255, 255, 0.06);
+  --frame: #5b6478;
+  --frame-hi: #8b94a8;
+  --housing: color-mix(in srgb, var(--gen) 10%, var(--panel-solid));
+  --metal: color-mix(in srgb, var(--ac) 6%, var(--panel-solid));
+  --roof: color-mix(in srgb, var(--ac) 30%, var(--panel-solid));
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    --pv-cell: #e8effb;
+    --pv-line: rgba(37, 99, 235, 0.16);
+    --pv-glare: rgba(255, 255, 255, 0.7);
+    --frame: #a3acbd;
+    --frame-hi: #c9d0dc;
+    --housing: color-mix(in srgb, var(--gen) 6%, #fff);
+    --metal: #fbfcfe;
+    --roof: color-mix(in srgb, var(--ac) 22%, #fff);
+  }
+}
+
+/* Solar panel: aluminium frame, a grid of cells, a stand underneath */
+.flow .card.cc {
+  border: 4px solid var(--frame);
+  border-radius: 5px;
+  padding: 14px 16px;
+  background:
+    linear-gradient(155deg, var(--pv-glare), transparent 42%),
+    linear-gradient(90deg, transparent calc(100% - 1px), var(--pv-line) 0) 0 0 / calc(100% / 6) 100%,
+    linear-gradient(180deg, transparent calc(100% - 1px), var(--pv-line) 0) 0 0 / 100% 34px,
+    var(--pv-cell);
+  box-shadow: 0 0 0 1px var(--frame-hi) inset, var(--shadow);
+  margin-bottom: 14px;
+}
+.flow .card.cc .kicker { color: var(--solar); }
+.flow .card.cc::after { /* two legs of the ground mount */
+  content: ""; position: absolute; left: 24%; right: 24%; top: 100%; height: 18px;
+  border-left: 5px solid var(--frame); border-right: 5px solid var(--frame);
+  pointer-events: none;
+}
+.flow .card.cc.has-error { border-color: color-mix(in srgb, var(--danger) 70%, var(--frame)); }
+.flow .card.cc.has-warning { border-color: color-mix(in srgb, var(--warn) 70%, var(--frame)); }
+
+/* Standby generator: a lid that overhangs the cabinet, louvres along the bottom, a pad */
+.flow .card.generator {
+  margin-top: 10px;
+  border-radius: 6px;
+  border-top: 0;
+  border-bottom: 6px solid color-mix(in srgb, var(--muted) 40%, transparent);
+  padding-bottom: 48px;
+  background:
+    repeating-linear-gradient(180deg, color-mix(in srgb, var(--gen) 45%, transparent) 0 3px, transparent 3px 8px)
+      center bottom 12px / calc(100% - 36px) 27px no-repeat,
+    var(--housing);
+}
+.flow .card.generator::before { /* the lid */
+  content: ""; position: absolute; left: -7px; right: -7px; top: -12px; height: 16px;
+  border-radius: 10px 10px 3px 3px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--gen) 75%, #fff 10%), color-mix(in srgb, var(--gen) 55%, var(--panel-solid)));
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+}
+.flow .card.generator.running {
+  background:
+    repeating-linear-gradient(180deg, var(--gen) 0 3px, transparent 3px 8px)
+      center bottom 12px / calc(100% - 36px) 27px no-repeat,
+    var(--housing);
+  animation: hum 1.6s ease-in-out infinite;
+}
+@keyframes hum { 50% { box-shadow: var(--shadow), 0 0 22px color-mix(in srgb, var(--gen) 35%, transparent); } }
+
+/* Inverter: a bolted wall box with heat-sink fins on top */
+.flow .card.inverter {
+  border-radius: 8px;
+  border-top: 0;
+  border-width: 2px;
+  padding: 18px 26px;
+  --screw: radial-gradient(circle, var(--frame-hi) 0 2.5px, var(--frame) 3px 4px, transparent 4.5px);
+  background:
+    var(--screw) left 6px top 6px / 12px 12px no-repeat,
+    var(--screw) right 6px top 6px / 12px 12px no-repeat,
+    var(--screw) left 6px bottom 6px / 12px 12px no-repeat,
+    var(--screw) right 6px bottom 6px / 12px 12px no-repeat,
+    linear-gradient(180deg, color-mix(in srgb, var(--ac) 10%, transparent), transparent 90px),
+    var(--metal);
+}
+.flow .card.inverter::before { /* fins */
+  content: ""; position: absolute; left: 10%; right: 10%; bottom: 100%; height: 12px;
+  background: repeating-linear-gradient(90deg, var(--frame) 0 4px, transparent 4px 10px);
+  border-radius: 3px 3px 0 0;
+  pointer-events: none;
+}
+
+/* Battery: a case with a positive and a negative terminal */
+.flow .card.battery {
+  margin-top: 14px;
+  border-top: 0;
+  border-width: 2px;
+  border-radius: 14px;
+}
+.flow .card.battery::before,
+.flow .card.battery::after {
+  position: absolute; bottom: 100%; width: 34px; height: 13px; margin-bottom: 2px;
+  border-radius: 5px 5px 1px 1px;
+  font: 700 12px/13px system-ui, sans-serif; text-align: center; color: #fff;
+  pointer-events: none;
+}
+.flow .card.battery::before { content: "+"; left: 18%; background: color-mix(in srgb, var(--danger) 80%, var(--panel-solid)); }
+.flow .card.battery::after { content: "−"; right: 18%; background: var(--frame); }
+
+/* Loads: a house, roof and chimney above the card */
+.flow .card.loads {
+  margin-top: 52px;
+  border-top: 0;
+  border-radius: 3px 3px 12px 12px;
+}
+.flow .card.loads::before {
+  content: ""; position: absolute; left: -12px; right: -12px; bottom: calc(100% - 1px); height: 66px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ac) 55%, var(--panel-solid)), var(--roof));
+  clip-path: polygon(0 100%, 50% 0, 68% 36%, 68% 8%, 76% 8%, 76% 52%, 100% 100%);
+  pointer-events: none;
+}
+
+@media (max-width: 640px) {
+  .flow .card.inverter { margin-top: 10px; padding: 18px 18px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flow .card.generator.running { animation: none; }
+}
+
+/* ============================================================ weather strip */
+/* A band of sky across the top of the Live page: the station's reading now, today's
+   modeled sunlight against a clear day, and today's totals. Tinted by day, night and cloud. */
+.card.sky {
+  display: grid;
+  grid-template-columns: minmax(230px, 1fr) minmax(300px, 2fr) minmax(220px, 1fr);
+  gap: 14px 32px;
+  margin: 4px 0 26px;
+  border-top: 0;
+  background:
+    radial-gradient(260px 160px at 8% 0%, color-mix(in srgb, var(--sun) 22%, transparent), transparent 70%),
+    linear-gradient(180deg, color-mix(in srgb, #38bdf8 20%, transparent), color-mix(in srgb, #38bdf8 4%, transparent)),
+    var(--panel);
+  --wx: var(--solar);
+}
+.card.sky.grey {
+  background:
+    linear-gradient(180deg, color-mix(in srgb, #94a3b8 26%, transparent), color-mix(in srgb, #94a3b8 6%, transparent)),
+    var(--panel);
+  --wx: #94a3b8;
+}
+.card.sky.night {
+  background:
+    radial-gradient(1.2px 1.2px at 12% 30%, #fff8 99%, transparent), radial-gradient(1px 1px at 30% 70%, #fff6 99%, transparent),
+    radial-gradient(1.4px 1.4px at 55% 22%, #fff7 99%, transparent), radial-gradient(1px 1px at 78% 60%, #fff6 99%, transparent),
+    radial-gradient(1.2px 1.2px at 92% 28%, #fff8 99%, transparent),
+    linear-gradient(180deg, #0b1533, #121c3d);
+  color: #e8ebf3;
+  --muted: #a3aec6;
+  --wx: #c7d2fe;
+}
+.sky-head { display: flex; align-items: center; gap: 14px; }
+.wx-icon { width: 58px; height: 58px; flex: none; color: var(--wx); overflow: visible; }
+.wx-icon .sun { fill: var(--sun); stroke: none; }
+.wx-icon .rays { stroke: var(--sun); stroke-width: 3.5; stroke-linecap: round; }
+.wx-icon .moon { fill: #e0e7ff; }
+.wx-icon .cloud { fill: color-mix(in srgb, var(--wx) 30%, var(--panel-solid)); stroke: var(--wx); stroke-width: 2.5; stroke-linejoin: round; }
+.wx-icon .drops { stroke: #38bdf8; stroke-width: 3; stroke-linecap: round; }
+.wx-cond { font-weight: 620; }
+.sub.fine { font-size: 0.76rem; opacity: 0.8; }
+
+.sky-sun { display: flex; flex-direction: column; min-width: 0; }
+.sky-sun header { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.sun-chart { width: 100%; height: 104px; margin-top: 6px; display: block; }
+.sun-chart path, .sun-chart line { vector-effect: non-scaling-stroke; }
+.sun-chart .base { stroke: var(--line); stroke-width: 1; }
+.sun-chart .tick { stroke: var(--line); stroke-dasharray: 2 4; }
+.sun-chart .clear { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.sun-chart .model { fill: none; stroke: var(--solar); stroke-width: 2.2; stroke-linejoin: round; }
+.sun-chart .model-area { fill: var(--solar); opacity: 0.22; }
+.sun-chart .now { stroke: var(--text); stroke-opacity: 0.45; stroke-width: 1; stroke-dasharray: 3 3; }
+.legend-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.legend-line .key { display: inline-block; width: 16px; height: 0; border-top: 2.5px solid var(--solar); margin-left: 4px; }
+.legend-line .key.clear { border-top: 2px dashed var(--muted); margin-left: 10px; }
+.legend-line .spacer { flex: 1; }
+.sky-today .today-list { margin-top: 8px; }
+.sky-today .today-list dd { font-weight: 600; }
+
+@media (max-width: 1080px) {
+  .card.sky { grid-template-columns: 1fr 1fr; }
+  .sky-sun { grid-column: 1 / -1; grid-row: 2; }
+}
+@media (max-width: 640px) {
+  .card.sky { grid-template-columns: 1fr; }
+  .sky-sun { grid-row: auto; }
+}
