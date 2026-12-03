@@ -11,6 +11,10 @@ sensor is fitted, with the barometer folded in) and 'airlink' every 15 minutes (
 Each record's `ts` is the END of its interval; it is stored under the interval's START,
 like SolarMon's other tables. Values arrive in US units and are stored in metric.
 
+Every minute it also asks for the station's current conditions (`/current`), which the
+gateway uploads about once a minute. Those are kept in memory only, for the Live page's
+weather strip; the archive records stay the stored history.
+
 The station is `[weatherlink] station_id`, or else the one nearest `[site]`. The key and
 secret live only in config.toml and are sent only to api.weatherlink.com.
 """
@@ -143,6 +147,44 @@ def parse_historic(payload: dict, now: datetime | None = None) -> list[dict]:
     return sorted(rows, key=lambda r: (r["ts"], r["sensor"]))
 
 
+def _mm(inches):
+    return None if inches is None else round(float(inches) * 25.4, 1)
+
+
+def parse_current(payload: dict) -> dict | None:
+    """The station's current conditions from a /current response, metric, or None without an ISS."""
+    iss = bar = air = None
+    for sensor in payload.get("sensors", []):
+        for d in sensor.get("data") or []:
+            if "wind_speed_last" in d or "rain_rate_last_in" in d:
+                iss = d
+            elif "bar_sea_level" in d and "temp" not in d:
+                bar = d
+            elif "pm_2p5" in d and sensor.get("sensor_type") in AIRLINK_OUTDOOR:
+                air = d
+    if iss is None or "ts" not in iss:
+        return None
+    wind = _first(iss, "wind_speed_avg_last_2_min", "wind_speed_avg_last_1_min", "wind_speed_last")
+    out = {
+        "at": datetime.fromtimestamp(iss["ts"], timezone.utc),
+        "temp_c": f_to_c(iss.get("temp")), "hum_pct": _r(iss.get("hum"), 0),
+        "dew_point_c": f_to_c(iss.get("dew_point")),
+        "wind_ms": mph_to_ms(wind), "gust_ms": mph_to_ms(_first(iss, "wind_speed_hi_last_10_min", "wind_speed_hi_last_2_min")),
+        "wind_dir_deg": _first(iss, "wind_dir_scalar_avg_last_2_min", "wind_dir_last"),
+        "rain_rate_mm_h": _mm(iss.get("rain_rate_last_in")), "rain_15min_mm": _mm(iss.get("rainfall_last_15_min_in")),
+        "rain_day_mm": _mm(iss.get("rainfall_daily_in")),
+        "solar_wm2": iss.get("solar_rad"), "uv_index": _r(iss.get("uv_index")),
+        "bar_hpa": inhg_to_hpa(bar.get("bar_sea_level")) if bar else None,
+        "bar_change_3h_hpa": inhg_to_hpa(bar.get("bar_trend")) if bar else None,  # the console's 3-hour trend
+        "air": None,
+    }
+    if air is not None and "ts" in air:
+        aqi = _first(air, "aqi_val", "aqi_nowcast_val")
+        out["air"] = {"at": datetime.fromtimestamp(_first(air, "last_report_time", "ts"), timezone.utc),
+                      "pm2p5_ugm3": _r(air.get("pm_2p5")), "aqi": None if aqi is None else int(round(aqi))}
+    return out
+
+
 def store(conn: psycopg.Connection, rows: list[dict]) -> int:
     if not rows:
         return 0
@@ -180,22 +222,56 @@ class WeatherLinkStats:
     fetches: int = 0
     rows_stored: int = 0
     latest: dict | None = None  # sensor -> end of newest stored record
+    current: dict | None = None  # the newest /current reading (parse_current), in memory only
+    current_error: str | None = None
 
 
 class WeatherLinkJob:
     def __init__(self, conninfo: dict, settings: Settings, interval_s: float = 900, retry_s: float = 300,
-                 transport: httpx.BaseTransport | None = None):
+                 transport: httpx.BaseTransport | None = None, current_s: float = 60):
         self.conninfo = conninfo
         self.settings = settings
         self.interval_s = interval_s
         self.retry_s = retry_s
+        self.current_s = current_s
         self.transport = transport
         self.stats = WeatherLinkStats()
 
     async def run(self) -> None:
+        await asyncio.gather(self._archive_loop(), self._current_loop())
+
+    async def _archive_loop(self) -> None:
         while True:
             ok = await asyncio.to_thread(self.tick)
             await asyncio.sleep(self.interval_s if ok else self.retry_s)
+
+    async def _current_loop(self) -> None:
+        while True:
+            if self.stats.station is None:  # picked by the first archive fetch; check back soon
+                await asyncio.sleep(min(5, self.current_s))
+                continue
+            await asyncio.to_thread(self.tick_current)
+            await asyncio.sleep(self.current_s)
+
+    def tick_current(self) -> bool:
+        """Fetch the station's current conditions into stats.current (kept only in memory)."""
+        try:
+            with self._client() as client:
+                cur = parse_current(self._get(client, f"/current/{self.stats.station['station_id']}"))
+            if cur is not None:
+                self.stats.current = cur
+            if self.stats.current_error:
+                log.info("WeatherLink current conditions are back")
+            self.stats.current_error = None
+            return True
+        except (WeatherLinkError, httpx.HTTPError, KeyError, ValueError, TypeError) as e:
+            msg = f"HTTP {e.response.status_code} from WeatherLink" if isinstance(e, httpx.HTTPStatusError) else (
+                f"{type(e).__name__} reaching WeatherLink" if isinstance(e, httpx.HTTPError) else
+                (str(e).strip().splitlines()[0] if str(e).strip() else type(e).__name__))
+            if msg != self.stats.current_error:
+                log.warning("WeatherLink current conditions failed: %s", msg)
+            self.stats.current_error = msg
+            return False
 
     def _client(self) -> httpx.Client:
         s = self.settings
@@ -269,7 +345,12 @@ class WeatherLinkJob:
             return "not fetched yet"
         latest = (self.stats.latest or {}).get("iss")
         upto = f", data to {latest.astimezone():%H:%M}" if latest else ""
-        return f"last fetch {self.stats.last_fetch_at.astimezone():%H:%M}{upto}"
+        cur = self.stats.current
+        if self.stats.current_error:
+            live = f"; current conditions failing: {self.stats.current_error}"
+        else:
+            live = f"; current conditions {cur['at'].astimezone():%H:%M}" if cur else ""
+        return f"last fetch {self.stats.last_fetch_at.astimezone():%H:%M}{upto}{live}"
 
     def info(self) -> dict:
         st = self.stats.station or {}
@@ -280,4 +361,6 @@ class WeatherLinkJob:
             "gateway": st.get("gateway_type"), "subscription": st.get("subscription_type"),
             "last_fetch_at": self.stats.last_fetch_at.isoformat() if self.stats.last_fetch_at else None,
             "latest": {k: v.isoformat() for k, v in latest.items()}, "interval_s": self.interval_s,
+            "current_at": self.stats.current["at"].isoformat() if self.stats.current else None,
+            "current_error": self.stats.current_error, "current_interval_s": self.current_s,
         }

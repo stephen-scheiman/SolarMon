@@ -1,7 +1,8 @@
 """Weather for the Live page: the station's latest readings and today's modeled sunlight.
 
-Measured values come from the Davis station and AirLink (`weather_station`, every 5 and
-15 minutes); sunlight and cloud cover come from Open-Meteo's model (`weather_model`, every
+Measured values come from the Davis station and AirLink: the current conditions WeatherLink
+reports every minute (held in memory by the WeatherLink job) while they are fresh, otherwise
+the newest stored archive record (`weather_station`, every 5 and 15 minutes). Sunlight and cloud cover come from Open-Meteo's model (`weather_model`, every
 15 minutes), set against the clear-sky sunlight for the site so the page can say how much
 of a clear day's light is getting through. Values stay metric; the page converts.
 """
@@ -17,6 +18,7 @@ from .trends import local_midnight
 
 STEP = timedelta(minutes=15)
 FRESH = timedelta(hours=2)  # older station records are not "now"
+LIVE_FRESH = timedelta(minutes=10)  # current conditions older than this give way to the archive
 SUN_UP = -0.0145  # cos(zenith) at sunrise and sunset: upper limb with refraction (-0.833°)
 
 
@@ -58,7 +60,18 @@ def condition(cloud_pct: int | None, raining: bool, daylight: bool) -> str | Non
     return "Overcast"
 
 
-async def live_weather(conninfo: dict, settings: Settings, now: datetime) -> dict:
+def _max(*vals):
+    vals = [v for v in vals if v is not None]
+    return max(vals) if vals else None
+
+
+def _min(*vals):
+    vals = [v for v in vals if v is not None]
+    return min(vals) if vals else None
+
+
+async def live_weather(conninfo: dict, settings: Settings, now: datetime, current: dict | None = None) -> dict:
+    """`current` is the WeatherLink job's newest current-conditions reading (weatherlink.parse_current)."""
     midnight = local_midnight(now)
     lat, lon = settings.site_latitude, settings.site_longitude
     async with await _connect(conninfo) as conn:
@@ -86,7 +99,9 @@ async def live_weather(conninfo: dict, settings: Settings, now: datetime) -> dic
             (midnight, midnight + timedelta(days=1)))).fetchall()
 
     has_site = lat is not None and lon is not None
-    present = bool(iss or air or model)
+    if current is not None and current["at"] < now - LIVE_FRESH:
+        current = None
+    present = bool(iss or air or model or current)
     out: dict = {"present": present, "station": None, "air": None, "today": None, "sun": None, "condition": None}
     if not present:
         return out
@@ -108,6 +123,29 @@ async def live_weather(conninfo: dict, settings: Settings, now: datetime) -> dic
     if air:
         ts, iv, pm, aqi = air
         out["air"] = {"at": (ts + timedelta(seconds=iv)).isoformat(), "pm2p5_ugm3": _num(pm, 1), "aqi": aqi}
+
+    raining = bool(out["station"] and (out["station"]["rain_30min_mm"] or 0) > 0)
+    if current is not None and (iss is None or current["at"] >= iss[0] + timedelta(seconds=iss[1])):
+        c = current
+        trend = c["bar_change_3h_hpa"]
+        if trend is None and out["station"]:
+            trend = out["station"]["bar_change_3h_hpa"]
+        out["station"] = {
+            "at": c["at"].isoformat(), "live": True,
+            "temp_c": c["temp_c"], "hum_pct": c["hum_pct"], "dew_point_c": c["dew_point_c"],
+            "wind_ms": c["wind_ms"], "gust_ms": c["gust_ms"], "wind_dir_deg": c["wind_dir_deg"],
+            "bar_hpa": c["bar_hpa"], "bar_change_3h_hpa": trend,
+            "rain_rate_mm_h": c["rain_rate_mm_h"], "rain_15min_mm": c["rain_15min_mm"],
+        }
+        raining = bool((c["rain_rate_mm_h"] or 0) > 0 or (c["rain_15min_mm"] or 0) > 0)
+        t = out["today"] or {"temp_min_c": None, "temp_max_c": None, "rain_mm": None, "gust_ms": None}
+        out["today"] = {"temp_min_c": _min(t["temp_min_c"], c["temp_c"]), "temp_max_c": _max(t["temp_max_c"], c["temp_c"]),
+                        # the station's own daily total, which includes rain not yet in a stored record
+                        "rain_mm": c["rain_day_mm"] if c["rain_day_mm"] is not None else t["rain_mm"],
+                        "gust_ms": _max(t["gust_ms"], c["gust_ms"])}
+        ca = c.get("air")
+        if ca and (out["air"] is None or ca["at"].isoformat() >= out["air"]["at"]) and ca["at"] >= now - LIVE_FRESH:
+            out["air"] = {"at": ca["at"].isoformat(), "pm2p5_ugm3": ca["pm2p5_ugm3"], "aqi": ca["aqi"]}
 
     latest = model[-1] if model else None
     sun: dict = {"series": [[ts.isoformat(), ghi] for ts, ghi, _, _ in model]}
@@ -131,7 +169,6 @@ async def live_weather(conninfo: dict, settings: Settings, now: datetime) -> dic
     out["sun"] = sun
 
     daylight = has_site and cos_zenith(lat, lon, now) > SUN_UP
-    raining = bool(out["station"] and (out["station"]["rain_30min_mm"] or 0) > 0)
     out["condition"] = condition(latest[2] if latest else None, raining, daylight)
     out["daylight"] = daylight
     return out

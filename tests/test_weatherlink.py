@@ -163,3 +163,46 @@ def test_day_weather_prefers_a_fully_measured_day():
     assert (d["sun_kwh_m2"], d["sun_source"]) == (2.5, "model")
     d = _day_weather(model, (None, None, None, None, None, None, None, None))
     assert d["air_source"] == "model" and d["air_min_c"] == 5.0
+
+
+# ------------------------------------------------------- current conditions
+def current_payload(ts=T, rain_rate_in=0.0):
+    """Trimmed from a real /current response: ISS (type 43), barometer (242), indoor (243), outdoor AirLink (323), indoor AirLink (326)."""
+    t = int(ts.timestamp())
+    return {"station_id": 114122, "generated_at": t + 30, "sensors": [
+        {"lsid": 1, "sensor_type": 43, "data_structure_type": 10, "data": [{
+            "ts": t, "temp": 40.6, "hum": 95.3, "dew_point": 39.4, "wind_speed_last": 3, "wind_speed_avg_last_2_min": 4,
+            "wind_speed_hi_last_10_min": 12, "wind_dir_scalar_avg_last_2_min": 225, "wind_dir_last": 200,
+            "rain_rate_last_in": rain_rate_in, "rainfall_last_15_min_in": 0.0, "rainfall_daily_in": 0.02,
+            "solar_rad": None, "uv_index": None}]},
+        {"lsid": 2, "sensor_type": 242, "data": [{"ts": t, "bar_sea_level": 30.003, "bar_trend": 0.026, "bar_absolute": 25.778}]},
+        {"lsid": 3, "sensor_type": 243, "data": [{"ts": t, "temp_in": 68.9, "hum_in": 44.3}]},
+        {"lsid": 4, "sensor_type": 323, "data": [{"ts": t, "last_report_time": t, "pm_2p5": 9.26, "aqi_val": 18.5, "temp": 43.1}]},
+        {"lsid": 5, "sensor_type": 326, "data": [{"ts": t, "last_report_time": t, "pm_2p5": 48.5, "aqi_val": 74.5, "temp": 70}]},
+    ]}
+
+
+def test_parse_current_reads_station_barometer_and_outdoor_airlink():
+    from solarmon.weatherlink import parse_current
+
+    c = parse_current(current_payload())
+    assert c["at"] == T and c["temp_c"] == 4.8 and c["hum_pct"] == 95 and c["dew_point_c"] == 4.1
+    assert c["wind_ms"] == 1.8 and c["gust_ms"] == 5.4 and c["wind_dir_deg"] == 225  # the 2-minute average
+    assert c["bar_hpa"] == 1016.0 and c["bar_change_3h_hpa"] == 0.9
+    assert c["rain_day_mm"] == 0.5 and c["rain_rate_mm_h"] == 0.0
+    assert c["air"] == {"at": T, "pm2p5_ugm3": 9.3, "aqi": 18}  # outdoor, not the indoor AirLink
+    assert parse_current({"sensors": []}) is None
+
+
+@pytest.mark.db
+def test_current_conditions_poll_keeps_the_latest_in_memory(instance, settings, conn):
+    calls = []
+    job = _job(instance, settings, calls)
+    job.transport = httpx.MockTransport(lambda r: (calls.append(r.url.path), httpx.Response(200, json=current_payload()))[1])
+    job.stats.station = {"station_id": 114122}
+    assert job.tick_current() and calls == ["/v2/current/114122"]
+    assert job.stats.current["temp_c"] == 4.8 and job.info()["current_at"] == T.isoformat()
+    job.transport = httpx.MockTransport(lambda r: httpx.Response(500))
+    assert not job.tick_current()
+    assert job.stats.current["temp_c"] == 4.8  # the last good reading stays
+    assert job.stats.current_error == "HTTP 500 from WeatherLink" and job.info()["current_error"] == job.stats.current_error

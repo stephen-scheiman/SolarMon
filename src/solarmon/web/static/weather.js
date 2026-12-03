@@ -1,7 +1,7 @@
 /* SolarMon Live page: the weather strip. Station readings and modeled sunlight from /api/weather. */
 "use strict";
 
-const WX_REFRESH_MS = 5 * 60 * 1000; // the station and the model update every 5–15 minutes
+const WX_REFRESH_MS = 60 * 1000; // the station's current conditions update about once a minute
 
 const CARDINAL = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
 function cardinal(deg) {
@@ -58,7 +58,8 @@ function renderWeather(w) {
   if (st) {
     if (st.hum_pct !== null) parts.push(`Humidity ${st.hum_pct}%`);
     const wind = mph(st.wind_ms);
-    if (wind !== null) {
+    if (wind !== null && wind < 0.5 && !(mph(st.gust_ms) >= 1)) parts.push("Wind calm");
+    else if (wind !== null) {
       const gust = mph(st.gust_ms);
       parts.push(`Wind ${Math.round(wind)} mph ${cardinal(st.wind_dir_deg)}${gust !== null && gust >= 1 ? `, gusts ${Math.round(gust)}` : ""}`);
     }
@@ -71,7 +72,7 @@ function renderWeather(w) {
     parts.push("Modeled (no station reading in the last 2 h)");
   }
   setText($("wx-detail"), parts.join(" · "));
-  setText($("wx-at"), st ? `Station ${clock(st.at)}` : "");
+  setText($("wx-at"), st ? (st.live ? `Station, live at ${clock(st.at)}` : `Station record to ${clock(st.at)}`) : "");
 
   // Sunlight
   const now = [];

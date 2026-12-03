@@ -74,3 +74,28 @@ def test_live_weather_combines_station_and_model(instance, settings, conn):
 def test_weather_endpoint_without_data(instance, settings, conn):
     client = TestClient(create_app(LiveState(hub=Hub(), settings=settings), db=instance.conninfo()))
     assert client.get("/api/weather").json()["present"] is False
+
+
+@pytest.mark.db
+def test_live_weather_prefers_fresh_current_conditions(instance, settings, conn):
+    from test_weatherlink import current_payload
+
+    from solarmon.weatherlink import parse_current
+
+    settings.site_latitude, settings.site_longitude = LAT, LON
+    now = datetime(2026, 6, 21, 12, 7).astimezone()
+    conn.execute(
+        "INSERT INTO weather_station (ts, sensor, interval_s, temp_c, temp_lo_c, temp_hi_c, wind_hi_ms, rain_mm, bar_hpa, station_id) "
+        "VALUES (%s, 'iss', 300, 20, 19, 21, 3.0, 0, 1012, 1)", (now - timedelta(minutes=12),))  # ends 12:00
+    cur = parse_current(current_payload(now - timedelta(seconds=30), rain_rate_in=0.04))
+
+    w = asyncio.run(live_weather(instance.conninfo(), settings, now, cur))
+    st = w["station"]
+    assert st["live"] and st["temp_c"] == 4.8 and st["bar_change_3h_hpa"] == 0.9
+    assert w["condition"] == "Rain"  # it's raining now, though no stored record has rain
+    assert w["today"] == {"temp_min_c": 4.8, "temp_max_c": 21.0, "rain_mm": 0.5, "gust_ms": 5.4}
+    assert w["air"]["aqi"] == 18
+
+    stale = parse_current(current_payload(now - timedelta(minutes=11)))
+    w = asyncio.run(live_weather(instance.conninfo(), settings, now, stale))
+    assert "live" not in w["station"] and w["station"]["temp_c"] == 20.0  # back to the stored record

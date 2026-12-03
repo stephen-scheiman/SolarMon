@@ -83,7 +83,8 @@ def create_app(live: LiveState, tick_s: float = 1.0, db: dict | None = None) -> 
         from .weather import live_weather
 
         try:
-            return await live_weather(need_db(), live.settings, now())
+            wl = getattr(live.pipeline, "weatherlink", None)
+            return await live_weather(need_db(), live.settings, now(), wl.stats.current if wl else None)
         except psycopg.Error as e:
             raise HTTPException(503, f"database unavailable: {e}") from None
 
