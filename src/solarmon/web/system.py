@@ -32,8 +32,12 @@ async def system_info(live: LiveState, db: dict | None) -> dict:
 
     awake = getattr(pipe, "awake", None)
     started = getattr(pipe, "started_at", None)
+    ingestor = getattr(pipe, "ingestor", None)
+    # Fed only by a collector: the stream and Modbus arrive through it, so the page shows them on its card
+    via_collector = ingestor is not None and not s.udp_enabled
     info = {
         "now": _iso(now),
+        "via_collector": via_collector,
         "stream": {
             "source_ip": hub.source_ip, "mac": hub.mac, "udp_port": s.udp_port,
             "packet_rate": round(hub.packet_rate(), 2), "data_packets": hub.data_packets,
@@ -50,10 +54,13 @@ async def system_info(live: LiveState, db: dict | None) -> dict:
         },
         "modbus": None if live.modbus is None else {
             "enabled": True, "text": live.modbus.describe(now), "ok": live.modbus.fresh(now) is not None,
-            "host": s.modbus_host or hub.source_ip, "readings": live.modbus.stats.readings,
-            "interval_s": s.modbus_interval_s,
+            "readings": live.modbus.stats.readings,
+            "last_at": _iso(live.modbus.latest.ts) if getattr(live.modbus, "latest", None) else None,
+            # the collector's own settings decide these; this server's don't apply
+            "host": None if via_collector else s.modbus_host or hub.source_ip,
+            "interval_s": None if via_collector else s.modbus_interval_s,
         },
-        "collectors": pipe.ingestor.describe(now) if getattr(pipe, "ingestor", None) else None,
+        "collectors": ingestor.describe(now) if ingestor else None,
         "weather": pipe.weather.info() if getattr(pipe, "weather", None) else None,
         "weatherlink": pipe.weatherlink.info() if getattr(pipe, "weatherlink", None) else None,
         "site": None if s.site_latitude is None else {"latitude": s.site_latitude, "longitude": s.site_longitude},

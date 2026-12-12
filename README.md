@@ -6,7 +6,7 @@ Monitors an OutBack solar system through the MATE3s UDP data stream. See [docs/D
 
 - ✅ M1 decoder and capture, M2 own PostgreSQL database, M3 live dashboard (2026-11-27)
 - ✅ M4 history, energy and events; M5 running as a background service with nightly backups (2026-11-29)
-- 🚧 M6 Raspberry Pi collector and cloud server: software built 2026-11-29; setup waits for the Pi and a hosting provider
+- 🚧 M6 Raspberry Pi collector and cloud server: software built 2026-11-29; the Pi collector is live since 2026-12-12 (the MATE3s streams to it and it polls Modbus) and forwards to the Mac for now; the cloud server waits for a hosting provider
 - ✅ M7 weather and solar performance (2026-11-30): modeled sunlight, the Davis station and AirLink, and each array judged against its own clear days. A model built from each array's tilt, direction and size waits for those measurements.
 - Modbus recovers within seconds of a network drop, instead of the MATE3s's 2-hour timeout (2026-11-30)
 

@@ -10,6 +10,8 @@ the server is down, it keeps buffering and catches up afterwards; nothing is los
 2. On the Mac, use **Raspberry Pi Imager** to write **Raspberry Pi OS Lite (64-bit)** to
    the microSD card. In the Imager's settings: hostname `solarmon-pi`, your username,
    enable SSH with your public key. Leave Wi-Fi unset: the Pi uses Ethernet.
+   (The desktop image works too: it already has git, Python and venv, so step 2 needs no
+   `apt` and no sudo.)
 3. Plug the Pi into the mesh node in the shop (the same node the MATE3s should use) and
    power it on. In the router/mesh app, reserve a fixed address for it.
 
@@ -80,6 +82,30 @@ queue is `~/.local/share/solarmon/edge/queue.db`.
 ## 6. Switch the MATE3s over
 
 On the MATE3s, change the data stream's destination address from the Mac to the Pi's
-fixed address (port 57027). The server's **System** tab shows the collector as
-"Connected", and the dashboard is live a couple of seconds behind real time.
-Then the Mac's own service can be removed with `solarmon service uninstall`.
+fixed address (port 57027). **Then reboot the MATE3s**: it keeps sending to the old
+address until it restarts, even if the stream is turned off and on. The server's
+**System** tab shows the collector as "Connected", and the dashboard is live a couple of
+seconds behind real time.
+
+Only one machine should poll Modbus. Turn it off on the Mac (`[modbus] enabled = false`)
+and on in the Pi's config, then restart both. Turn the Mac's receiver off too
+(`[udp] enabled = false`).
+
+When the cloud server is running, the Mac's own service can be removed with
+`solarmon service uninstall`.
+
+## Using the Mac as the server for now
+
+Until there is a cloud server, the Pi can send to the Mac's SolarMon over the home
+network (this is how it runs since 2026-12-12). In the Mac's config.toml:
+
+```toml
+[web]
+bind = "0.0.0.0"        # the dashboard and ingest answer on the home network, not just the Mac
+[ingest]
+tokens = { pi = "the-token" }
+```
+
+and in the Pi's config, `server_url = "http://<Mac name>.local:8080"` (the `.local` name
+keeps working if the Mac's address changes). Skip Tailscale until the cloud server exists.
+Later, only `server_url` changes.

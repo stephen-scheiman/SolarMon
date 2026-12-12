@@ -781,13 +781,18 @@ async function loadSystem() {
   setText($("sys-meta"), `Updated ${new Date(d.now).toLocaleTimeString()}`);
   const st = d.stream, sv = d.service, db = d.database, bk = d.backups, mb = d.modbus, sto = d.storage;
   const live = st.age_s !== null && st.age_s < 10;
+  // What the MATE3s sends: its own card, or part of the collector's when a collector forwards it
+  const streamRows = [
+    ["MATE3s", `${st.mac || "?"} @ ${st.source_ip || "?"}`],
+    ["Packet rate", `${st.packet_rate.toFixed(1)} per second`], ["Last packet", ago(st.last_packet_at)],
+    ["Data packets", st.data_packets.toLocaleString()], ["MATE3s log lines", st.ignored_packets.toLocaleString()],
+    ["Decode errors", String(st.decode_errors)],
+  ];
+  const modbusRows = mb ? [["Modbus", mb.ok ? `ok, ${mb.readings.toLocaleString()} ${mb.readings === 1 ? "reading" : "readings"} since the server started` : "no recent readings"],
+    ["Last Modbus reading", mb.last_at ? ago(mb.last_at) : "–"]] : [["Modbus", "–"]];
   const cards = [
-    kv("Data stream (UDP)", [
-      ["MATE3s", `${st.mac || "?"} @ ${st.source_ip || "?"}`], ["UDP port", String(st.udp_port)],
-      ["Packet rate", `${st.packet_rate.toFixed(1)} per second`], ["Last packet", ago(st.last_packet_at)],
-      ["Data packets", st.data_packets.toLocaleString()], ["MATE3s log lines", st.ignored_packets.toLocaleString()],
-      ["Decode errors", String(st.decode_errors)],
-    ], live ? ["Receiving", "green"] : ["No data", "red"]),
+    ...(d.via_collector ? [] : [kv("Data stream (UDP)", [...streamRows.slice(0, 1), ["UDP port", String(st.udp_port)], ...streamRows.slice(1)],
+      live ? ["Receiving", "green"] : ["No data", "red"])]),
     kv("Background service", [
       ["Running as", sv.launchd ? (sv.manager === "systemd" ? "systemd service (starts at boot)" : "launchd agent (starts at login)")
         : "a terminal or session (stops when it closes)"],
@@ -807,7 +812,7 @@ async function loadSystem() {
     ["Last", bk.last_at ? `${fmtFull(new Date(bk.last_at))} (${bytes(bk.last_size)})` : "none yet"],
     ["Schedule", `nightly at ${bk.time}, newest ${bk.keep} kept`], ["Kept now", String(bk.count)], ["Folder", bk.folder],
   ], bk.ok ? (bk.last_at ? ["OK", "green"] : ["Pending", "amber"]) : ["Failing", "red"]));
-  cards.push(mb ? kv("Modbus (SunSpec)", [
+  if (!d.via_collector) cards.push(mb ? kv("Modbus (SunSpec)", [
     ["MATE3s", mb.host || "?"], ["Status", mb.text], ["Polling", `every ${mb.interval_s} s, read-only`],
   ], mb.ok ? ["OK", "green"] : ["Problem", "red"]) : kv("Modbus (SunSpec)", [["Status", "off ([modbus] enabled = false)"]]));
   const wx = d.weather;
@@ -824,14 +829,27 @@ async function loadSystem() {
     ["Fetching", `every ${Math.round(wl.interval_s / 60)} min, catching up after outages`],
   ], wl.ok ? (wl.last_fetch_at ? ["OK", "green"] : ["Pending", "amber"]) : ["Failing", "red"])
     : kv("WeatherLink", [["Status", "off (add [weatherlink] api_key and api_secret)"]]));
-  for (const c of d.collectors || []) {
-    cards.push(kv(`Collector "${c.name}"`, [
+  const collectors = d.collectors || [];
+  const colCards = [];
+  for (const c of collectors) {
+    const rows = [
       ["Last batch", ago(c.last_batch_at)],
       ["Data is behind by", c.behind_s === null ? "–" : c.behind_s < 10 ? "under 10 s (live)" : fmtDuration(c.behind_s)],
       ["Received", `${c.items.toLocaleString()} items in ${c.batches.toLocaleString()} batches`],
       ["Duplicates skipped", c.skipped.toLocaleString()],
-    ], c.online ? ["Connected", "green"] : ["Offline", "red"]));
+    ];
+    // one collector feeds the stream and Modbus; with several, their own cards would need per-collector figures
+    if (d.via_collector && collectors.length === 1) rows.push(...streamRows, ...modbusRows);
+    const status = !c.online ? ["Offline", "red"] : d.via_collector && !live ? ["No stream", "amber"]
+      : d.via_collector && mb && !mb.ok ? ["No Modbus", "amber"] : ["Connected", "green"];
+    colCards.push(kv(`Collector "${c.name}"`, rows, status));
   }
+  if (d.via_collector && !collectors.length) {
+    colCards.push(kv("Collector", [["Status", "waiting for a collector to connect (none since this server started)"]],
+      ["Waiting", "amber"]));
+  }
+  // fed by a collector, its card is where the data comes in, so it leads
+  if (d.via_collector) cards.unshift(...colCards); else cards.push(...colCards);
   cards.push(kv("Storage", [
     ["Disk free", sto.disk_free_bytes ? `${bytes(sto.disk_free_bytes)} of ${bytes(sto.disk_total_bytes)}` : "–"],
     ["SolarMon folder", sto.home], ["Settings", sto.config], ["Logs", sto.logs],

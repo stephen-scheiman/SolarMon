@@ -131,3 +131,29 @@ def test_pipeline_without_web_or_modbus_handles_packets():
     pipe = _make_pipeline(Settings(), "log", record=False)
     pipe.handle(RawDatagram(datetime.now(timezone.utc), "192.168.68.101", LIVE))
     assert pipe.hub.data_packets == 1
+
+
+@pytest.mark.db
+def test_system_api_fed_by_a_collector(instance, settings, conn):
+    """With the stream and Modbus arriving through a collector, the page shows them on its card."""
+    import dataclasses
+
+    from solarmon.ingest import Ingestor
+    from solarmon.modbus import RadianModbusReading
+
+    settings.udp_enabled = False
+    hub = Hub()
+    ing = Ingestor({"pi": "t"}, SimpleNamespace(handle=lambda raw: hub.ingest(decode_packet(raw.payload, raw.received_at, raw.source_ip)),
+                                                 handle_modbus=lambda r: None, add_events=lambda ev: None))
+    now = datetime.now(timezone.utc)
+    fields = {f.name: None for f in dataclasses.fields(RadianModbusReading)}
+    reading = {**fields, "ts": now.isoformat(), "port": 1, "ac_input_hz": 60.0}
+    ing.accept("pi", [{"k": "raw", "t": now.timestamp(), "ip": "192.168.68.101", "p": LIVE}, {"k": "modbus", **reading}], now)
+    pipe = SimpleNamespace(rollup=None, backup=None, awake=None, started_at=now, ingestor=ing)
+    live = LiveState(hub=hub, settings=settings, pipeline=pipe, modbus=ing.modbus)
+    d = TestClient(create_app(live, db=instance.conninfo())).get("/api/system").json()
+    assert d["via_collector"] is True
+    assert [(c["name"], c["online"], c["items"]) for c in d["collectors"]] == [("pi", True, 2)]
+    assert d["stream"]["data_packets"] == 1
+    m = d["modbus"]
+    assert m["ok"] and m["readings"] == 1 and m["last_at"] and m["host"] is None and m["interval_s"] is None
