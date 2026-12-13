@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -238,6 +239,8 @@ class DbWriter:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "a") as fh:
             fh.write("\n".join(lines) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
 
     def _spool(self, batch: _Batch) -> None:
         lines = self._batch_lines(batch)
@@ -266,7 +269,13 @@ class DbWriter:
         for start in range(0, len(lines), SPOOL_CHUNK):
             chunk = _Batch()
             for line in lines[start : start + SPOOL_CHUNK]:
-                item = self._parse_line(line)
+                try:
+                    item = self._parse_line(line)
+                except (ValueError, KeyError, TypeError):
+                    # e.g. a line cut short by a power cut: set it aside, keep the rest
+                    log.warning("set aside an unreadable spooled line")
+                    self._append_lines(self.rejects_file, [line.rstrip("\n")])
+                    continue
                 if isinstance(item, Event):
                     chunk.events.append(item)
                 elif isinstance(item, RadianModbusReading):
@@ -279,7 +288,10 @@ class DbWriter:
                 # keep what hasn't been written yet, and try again later
                 rest = lines[start:]
                 tmp = self.spool_file.with_suffix(".tmp")
-                tmp.write_text("".join(rest))
+                with open(tmp, "w") as fh:
+                    fh.write("".join(rest))
+                    fh.flush()
+                    os.fsync(fh.fileno())
                 tmp.replace(self.spool_file)
                 self.stats.spooled_lines = len(rest)
                 raise

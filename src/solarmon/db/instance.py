@@ -128,6 +128,8 @@ class PgInstance:
                 f"unix_socket_directories = '{self.socket_dir}'\n"
                 "unix_socket_permissions = 0700\n"
             )
+            fh.flush()
+            os.fsync(fh.fileno())  # a power cut right after init mustn't leave a half-written config
         self.start()
         self.create_database()
 

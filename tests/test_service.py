@@ -157,3 +157,20 @@ def test_system_api_fed_by_a_collector(instance, settings, conn):
     assert d["stream"]["data_packets"] == 1
     m = d["modbus"]
     assert m["ok"] and m["readings"] == 1 and m["last_at"] and m["host"] is None and m["interval_s"] is None
+
+
+def test_unit_files_are_written_whole(tmp_path):
+    # Written via a synced temp file and a rename, so a power cut can't leave an empty
+    # (systemd: "masked") unit; nothing is left behind and plists still round-trip.
+    import plistlib
+
+    from solarmon.service import _write
+
+    unit = tmp_path / "units" / "solarmon.service"
+    _write(unit, "[Unit]\nDescription=old\n")
+    _write(unit, "[Unit]\nDescription=new\n")
+    assert unit.read_text() == "[Unit]\nDescription=new\n"
+    plist = tmp_path / "agent.plist"
+    _write(plist, {"Label": "x"})
+    assert plistlib.loads(plist.read_bytes()) == {"Label": "x"}
+    assert sorted(p.name for p in tmp_path.rglob("*") if p.is_file()) == ["agent.plist", "solarmon.service"]

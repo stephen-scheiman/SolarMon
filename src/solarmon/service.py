@@ -207,12 +207,23 @@ under_launchd = under_service_manager  # older name, still used by tests
 
 
 def _write(path: Path, data) -> None:
+    """Write a unit or plist so that a power cut leaves the old file or the new one, never an
+    empty one (systemd treats an empty unit as masked, so the service wouldn't start at boot)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    if isinstance(data, dict):
-        with open(path, "wb") as fh:
+    tmp = path.with_name(f".{path.name}.tmp")
+    with open(tmp, "wb") as fh:
+        if isinstance(data, dict):
             plistlib.dump(data, fh)
-    else:
-        path.write_text(data)
+        else:
+            fh.write(data.encode())
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    dir_fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
 
 
 def _wait_for_db(inst: PgInstance, timeout_s: float = 60) -> bool:

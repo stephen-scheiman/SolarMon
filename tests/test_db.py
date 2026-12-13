@@ -162,6 +162,19 @@ def test_spools_when_database_unreachable_then_drains(instance, settings, conn):
     assert conn.execute("SELECT description FROM events").fetchone()[0] == "test event"
 
 
+def test_spool_line_cut_short_is_set_aside(instance, settings, conn):
+    # A power cut mid-append can leave a partial last line; the rest still goes in
+    bad = {**instance.conninfo(), "host": str(settings.home / "no-such-socket-dir")}
+    t0 = now()
+    write(DbWriter(bad, settings), [RawDatagram(t0 + timedelta(seconds=i), "192.168.68.101", LIVE) for i in range(2)])
+    with open(settings.spool_file, "a") as fh:
+        fh.write('{"type": "raw", "received_at": "2026-')
+    write(DbWriter(instance.conninfo(), settings), [])
+    assert not settings.spool_file.exists()
+    assert conn.execute("SELECT count(*) FROM raw_packets").fetchone()[0] == 2
+    assert "2026-" in settings.spool_file.with_name("rejected.jsonl").read_text()
+
+
 def test_rejected_batch_is_set_aside(instance, settings, conn):
     # A port number too big for smallint makes PostgreSQL reject the batch (not an outage)
     bad_payload = "[0090EA-E0FC3F]<99999,3,00,05,03,100,002,06,03,000,02,534,0005,00>"
