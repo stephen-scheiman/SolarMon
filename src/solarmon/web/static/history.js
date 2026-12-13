@@ -779,7 +779,7 @@ async function loadSystem() {
     return;
   }
   setText($("sys-meta"), `Updated ${new Date(d.now).toLocaleTimeString()}`);
-  const st = d.stream, sv = d.service, db = d.database, bk = d.backups, mb = d.modbus, sto = d.storage;
+  const st = d.stream, db = d.database, bk = d.backups, mb = d.modbus, sto = d.storage;
   const live = st.age_s !== null && st.age_s < 10;
   // What the MATE3s sends: its own card, or part of the collector's when a collector forwards it
   const streamRows = [
@@ -793,12 +793,6 @@ async function loadSystem() {
   const cards = [
     ...(d.via_collector ? [] : [kv("Data stream (UDP)", [...streamRows.slice(0, 1), ["UDP port", String(st.udp_port)], ...streamRows.slice(1)],
       live ? ["Receiving", "green"] : ["No data", "red"])]),
-    kv("Background service", [
-      ["Running as", sv.launchd ? (sv.manager === "systemd" ? "systemd service (starts at boot)" : "launchd agent (starts at login)")
-        : "a terminal or session (stops when it closes)"],
-      ["Process", `pid ${sv.pid}`], ["Up for", sv.uptime_s === null ? "–" : fmtDuration(sv.uptime_s)],
-      ["Keeping the Mac awake", sv.keep_awake ? "Yes" : "No"], ["Log file", sv.log_file],
-    ], sv.launchd ? ["Service", "green"] : ["Manual", "amber"]),
   ];
   if (db) cards.push(kv("Database", [
     ["Server", db.server_version], ["Schema", db.schema_version ? `version ${db.schema_version}` : "–"],
@@ -810,7 +804,7 @@ async function loadSystem() {
   ], db.reachable && db.writer_ok && db.rollups_ok ? ["OK", "green"] : ["Problem", "red"]));
   if (bk) cards.push(kv("Backups", [
     ["Last", bk.last_at ? `${fmtFull(new Date(bk.last_at))} (${bytes(bk.last_size)})` : "none yet"],
-    ["Schedule", `nightly at ${bk.time}, newest ${bk.keep} kept`], ["Kept now", String(bk.count)], ["Folder", bk.folder],
+    ["Schedule", `nightly at ${bk.time}, newest ${bk.keep} kept`], ["Kept now", String(bk.count)], ["Folder", `${bk.folder} on ${d.machine.name}`],
   ], bk.ok ? (bk.last_at ? ["OK", "green"] : ["Pending", "amber"]) : ["Failing", "red"]));
   if (!d.via_collector) cards.push(mb ? kv("Modbus (SunSpec)", [
     ["MATE3s", mb.host || "?"], ["Status", mb.text], ["Polling", `every ${mb.interval_s} s, read-only`],
@@ -851,6 +845,7 @@ async function loadSystem() {
   // fed by a collector, its card is where the data comes in, so it leads
   if (d.via_collector) cards.unshift(...colCards); else cards.push(...colCards);
   cards.push(kv("Storage", [
+    ["Server", `${d.machine.name} · ${d.machine.system}`],
     ["Disk free", sto.disk_free_bytes ? `${bytes(sto.disk_free_bytes)} of ${bytes(sto.disk_total_bytes)}` : "–"],
     ["SolarMon folder", sto.home], ["Settings", sto.config], ["Logs", sto.logs],
   ]));

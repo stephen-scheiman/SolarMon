@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-import os
+import platform
 import shutil
+import socket
 from datetime import datetime, timezone
+from pathlib import Path
 
 import psycopg
 
@@ -14,6 +16,23 @@ from .view import LiveState
 
 def _iso(t: datetime | None) -> str | None:
     return t.isoformat() if t else None
+
+
+def _machine() -> dict:
+    """Which computer this server runs on, so the System page can say where its folders are."""
+    name = socket.gethostname().split(".")[0]
+    try:
+        system = platform.freedesktop_os_release().get("PRETTY_NAME")
+    except OSError:
+        mac = platform.mac_ver()[0]
+        system = f"macOS {mac}" if mac else f"{platform.system()} {platform.release()}"
+    return {"name": name, "system": system}
+
+
+def _short(path) -> str:
+    """A path with the home folder written as ~, as people type it."""
+    home, p = str(Path.home()), str(path)
+    return "~" + p[len(home):] if p == home or p.startswith(home + "/") else p
 
 
 async def system_info(live: LiveState, db: dict | None) -> dict:
@@ -28,10 +47,6 @@ async def system_info(live: LiveState, db: dict | None) -> dict:
             "last_seen": _iso(d.last_seen), "age_s": round((now - d.last_seen).total_seconds(), 1),
         })
 
-    from ..service import LINUX, under_service_manager
-
-    awake = getattr(pipe, "awake", None)
-    started = getattr(pipe, "started_at", None)
     ingestor = getattr(pipe, "ingestor", None)
     # Fed only by a collector: the stream and Modbus arrive through it, so the page shows them on its card
     via_collector = ingestor is not None and not s.udp_enabled
@@ -46,12 +61,6 @@ async def system_info(live: LiveState, db: dict | None) -> dict:
             "age_s": round((now - hub.last_packet_at).total_seconds(), 1) if hub.last_packet_at else None,
         },
         "devices": devices,
-        "service": {
-            "launchd": under_service_manager(), "manager": "systemd" if LINUX else "launchd",
-            "pid": os.getpid(), "started_at": _iso(started),
-            "uptime_s": round((now - started).total_seconds()) if started else None,
-            "keep_awake": bool(awake and awake.active), "log_file": str(s.log_dir / "solarmon.log"),
-        },
         "modbus": None if live.modbus is None else {
             "enabled": True, "text": live.modbus.describe(now), "ok": live.modbus.fresh(now) is not None,
             "readings": live.modbus.stats.readings,
@@ -66,7 +75,8 @@ async def system_info(live: LiveState, db: dict | None) -> dict:
         "site": None if s.site_latitude is None else {"latitude": s.site_latitude, "longitude": s.site_longitude},
         "backups": None,
         "database": None,
-        "storage": {"home": str(s.home), "config": str(s.config_file), "logs": str(s.log_dir)},
+        "machine": _machine(),
+        "storage": {"home": _short(s.home), "config": _short(s.config_file), "logs": _short(s.log_dir)},
     }
     try:
         du = shutil.disk_usage(s.home)
@@ -78,7 +88,7 @@ async def system_info(live: LiveState, db: dict | None) -> dict:
     if backup is not None:
         last = backup.stats.last
         info["backups"] = {
-            "text": backup.describe(), "ok": not backup.stats.last_error, "folder": str(s.backup_dir),
+            "text": backup.describe(), "ok": not backup.stats.last_error, "folder": _short(s.backup_dir),
             "last_at": _iso(last.at) if last else None, "last_size": last.size if last else None,
             "count": backup.stats.count, "keep": s.backup_keep, "time": s.backup_time.strftime("%H:%M"),
         }

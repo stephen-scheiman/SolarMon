@@ -116,7 +116,8 @@ def test_system_api(instance, settings, conn):
     d = TestClient(create_app(live, db=instance.conninfo())).get("/api/system").json()
     assert d["stream"]["source_ip"] == "192.168.68.101" and d["stream"]["data_packets"] == 1
     assert [(x["port"], x["name"], x["online"]) for x in d["devices"]] == [(1, None, True), (3, "Post Panels", True), (4, None, True)]
-    assert d["service"]["uptime_s"] >= 7200 and d["service"]["launchd"] is False
+    assert "service" not in d  # the Background service card was dropped (2026-12-12)
+    assert d["machine"]["name"] and d["machine"]["system"]  # the server's name, for Storage and Backups
     assert d["database"]["reachable"] and d["database"]["schema_version"] == 6
     assert d["backups"]["keep"] == settings.backup_keep and d["modbus"] is None and d["weather"] is None
     assert d["storage"]["disk_free_bytes"] > 0
@@ -174,3 +175,14 @@ def test_unit_files_are_written_whole(tmp_path):
     _write(plist, {"Label": "x"})
     assert plistlib.loads(plist.read_bytes()) == {"Label": "x"}
     assert sorted(p.name for p in tmp_path.rglob("*") if p.is_file()) == ["agent.plist", "solarmon.service"]
+
+
+def test_system_paths_use_tilde_for_home():
+    from pathlib import Path
+
+    from solarmon.web.system import _short
+
+    assert _short(Path.home() / ".local/share/solarmon") == "~/.local/share/solarmon"
+    assert _short(Path.home()) == "~"
+    assert _short("/opt/solarmon") == "/opt/solarmon"
+    assert _short(str(Path.home()) + "x/data") == str(Path.home()) + "x/data"  # a look-alike, not inside home
