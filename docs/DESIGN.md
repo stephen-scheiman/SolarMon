@@ -427,7 +427,7 @@ Logs go to `~/Library/Application Support/SolarMon/logs/`: `solarmon.log` (servi
 | M3 ✅ | **Live dashboard** (done 2026-11-27) | Power-flow screen updates every second from the WebSocket, with stale detection |
 | M4 ✅ | **History, energy, events** (done 2026-11-29) | Charts, mode timeline, daily energy, event log; generator runs (run time, kWh, starts, battery at start/stop); daily data coverage; rollups and retention running |
 | M5 ✅ | **Run as a service** (done 2026-11-29) | launchd agents, nightly backups, System screen; survives reboot |
-| M6 🚧 | **Pi collector + cloud server** (software built 2026-11-29; Pi collector live 2026-12-12, forwarding to the Mac; the cloud server waits for a provider) | A Raspberry Pi at home collects the UDP stream and Modbus and forwards them to SolarMon on a small cloud server; no gaps through internet outages; dashboard reachable from your devices anywhere over Tailscale; the Mac is no longer needed |
+| M6 🚧 | **Pi collector + cloud server** (software built 2026-11-29; Pi collector and cloud server live 2026-12-12 on a free Google Cloud VM; the Mac is out of the loop; the internet-outage test and cabling the Pi are left) | A Raspberry Pi at home collects the UDP stream and Modbus and forwards them to SolarMon on a small cloud server; no gaps through internet outages; dashboard reachable from your devices anywhere over Tailscale; the Mac is no longer needed |
 | M7 ✅ | **Weather and solar performance** (done 2026-11-30; the physical model waits for the arrays' tilt, direction and size) | Each array's output compared with the sunlight it got (modeled, then measured once the Davis solar sensor is in), plus the two arrays compared with each other; underperformance flagged; outdoor temperature, wind, rain and smoke shown alongside the solar history |
 | Later | alerts (low SOC, errors, generator start) as macOS notifications or push; CSV export |
 
@@ -441,7 +441,7 @@ Logs go to `~/Library/Application Support/SolarMon/logs/`: `solarmon.log` (servi
 MATE3s ──UDP──▶ Raspberry Pi (home, wired to the shop mesh node)     Cloud VM
    ▲             solarmon edge                                         solarmon server
    └──Modbus──── • receives the stream, polls Modbus every 5 s  ──▶    • ingest endpoint
-                 • durable on-disk queue (days of outage)      HTTPS    • PostgreSQL, rollups, backups
+                 • durable on-disk queue (days of outage)      HTTP     • PostgreSQL, rollups, backups
                  • forwards batches every few seconds        over       • dashboard (all five screens)
                  • optional minimal local live page         Tailscale
 ```
@@ -462,7 +462,7 @@ MATE3s ──UDP──▶ Raspberry Pi (home, wired to the shop mesh node)     C
 | Case with cooling | $8–15 |
 | Short Ethernet cable | $5 |
 | **One-time total** | **about $80–130** |
-| Cloud VM (provider not yet chosen; see below) | $0–5 / month |
+| Cloud VM: Google Cloud e2-micro, always-free tier (chosen 2026-12-12) | $0 / month |
 | Tailscale | free |
 
 A Pi Zero 2 W (~$15) was ruled out: Wi-Fi only, the same kind of link that causes today's stream pauses. The Pi draws about 3–5 W (30–45 kWh a year). Placing it in the shop on the mesh node's Ethernet port, with the MATE3s moved off its Wi-Fi dongle onto the same node, removes both known sources of gaps.
@@ -482,11 +482,18 @@ A Pi Zero 2 W (~$15) was ruled out: Wi-Fi only, the same kind of link that cause
 - System tab: a card per collector (connected, how far behind, items received, duplicates skipped). When the server is fed only by a collector (`[udp] enabled = false`), the separate "Data stream" and "Modbus" cards are left out and the collector's card comes first and also shows the MATE3s, packet rate, last packet, packet and decode-error counts, and Modbus readings with the last one's time; its badge says "No stream" or "No Modbus" when one of them stops (2026-12-12). The "Background service" card (launchd/systemd or manual, uptime, keep-awake, log file) was dropped the same day: with the server on a cloud VM it no longer told anyone anything useful.
 - Packaging: `solarmon service install --role server|edge` writes systemd user units on Linux (`solarmon-postgres`, `solarmon`, `solarmon-edge`; PostgreSQL stopped with SIGINT for a fast shutdown) and launchd agents on macOS (`local.solarmon.edge` for the collector role). On Linux the data folder is `~/.local/share/solarmon` and the Debian PostgreSQL tools in `/usr/lib/postgresql/<version>/bin` are found automatically. The "database is run by the service" checks now compare data folders, so a second, separate cluster isn't mistaken for the service's.
 - Tests: collector → server end to end against a real database (normal delivery, resent batches, an outage with catch-up, wrong token, offline/online events, queue surviving a restart), systemd units, config. Verified on the Mac with a separate server and collector: 28 datagrams live, then 43 sent while the server was stopped, all 71 in the database about 8 s after it came back.
-- Setup guide for the Pi: [RASPBERRY_PI.md](RASPBERRY_PI.md).
+- Setup guides: [RASPBERRY_PI.md](RASPBERRY_PI.md) for the Pi, [CLOUD_VM.md](CLOUD_VM.md) for the cloud server.
 - **Pi collector live (2026-12-12):** a Raspberry Pi 5 (2 GB, Raspberry Pi OS desktop on Debian 13, Python 3.13) at 192.168.68.96, on Wi-Fi for now. SolarMon was installed from the repo into a venv without sudo (git, Python and venv came with the desktop image), runs as the `solarmon-edge` systemd user service with linger on, and polls Modbus. Until there is a cloud server it forwards to the Mac (`server_url` by the Mac's `.local` name, so a new Mac address doesn't matter): the Mac's `[web] bind` is `0.0.0.0` so the Pi can reach it, `[ingest] tokens` has the Pi's token, and the Mac's own `[udp]` and `[modbus]` are off, so only one machine polls Modbus. The MATE3s only took the new stream address after a reboot (changing it and turning the stream off and on wasn't enough). The switch cost three short gaps: 12 s while the stream setting was changed, 72 s for the MATE3s reboot and 11 s while both services restarted.
-- Left for deployment: choose the provider, set up the VM (PostgreSQL + `solarmon service install`), Tailscale everywhere, move history with `pg_dump`/`pg_restore`, then point the Pi's `server_url` at the VM. Cable the Pi to the shop mesh node (its address changes, so the MATE3s needs the new one and another reboot).
+- **Cloud server live (2026-12-12):** `solarmon-vm`, a Google Cloud e2-micro (2 shared vCPUs, 1 GB memory plus 2 GB swap, 30 GB standard disk) in `us-west1-b` on Debian 13, project `solarmon-517601`, set up from the Mac with gcloud. It runs PostgreSQL 18 from the PostgreSQL project's packages (to match the Mac; Debian 13 ships 17) and `solarmon service install --role server`, with the Mac's config (stream receiver, Modbus and keep-awake off). The free tier fits: the database levels off at a few GB, and the live page is about 1–2 MB an hour once compressed (38 MB uncompressed) against a free 1 GB a month of outbound traffic; data from the Pi is inbound and free.
+  - **Tailscale** joins the Pi (`solarmon-pi`), the VM (`solarmon-vm`) and the Mac. The Pi sends to `http://solarmon-vm:8080`; the dashboard is at the same address on any signed-in device. UDP 41641 is open to the VM so connections are direct (about 41 ms) instead of relayed (72 ms). SSH is closed to the internet except Google's browser-SSH range, and nothing else is reachable publicly.
+  - **Time zone:** the VM must run on Pacific time. Day partitions, daily totals and the backup time follow the machine's local clock; on UTC the database refused every new batch because "today" overlapped a day already in the Mac's history. The refused batches were set aside, not lost, and went back in once the VM and its database were switched to `America/Los_Angeles`.
+  - **Power cuts:** hard-resetting the VM right after setup left the systemd units empty (systemd then treats them as masked) and the database's settings file torn. Unit files, the database settings and the writer's spool are now flushed to disk before they count as written (commit 316b483).
+  - **The move:** the Mac's server was stopped so the Pi held its data, the database went across with `pg_dump`/`pg_restore` (58 MB compressed, about 5 minutes to load), then the Pi was pointed at the VM and sent its 1,053 held items within 3 s. Row counts, every daily total and every generator run matched the Mac's, and there is no gap over 5 s in the stream. The Mac's service was then uninstalled; its data stays on the Mac.
+- Left for deployment: an hour-long internet-outage test (the "done when" check), Tailscale on the phone, and cabling the Pi to the shop mesh node (its address changes, so the MATE3s needs the new one and another reboot). Nightly backups sit on the VM's own disk, so copies should go somewhere else too.
 
-**Still to decide:** the cloud provider (a quick look on 2026-11-29: Hetzner about $4–5/month was the cheapest paid option in most comparisons; Google's always-free e2-micro has 1 GB RAM / 30 GB disk; Oracle's always-free Arm tier was halved in 2026 and reclaims idle VMs); powering the Pi from the wall or the battery bank; whether to build the local fallback page.
+**Decided (2026-12-12): the cloud provider is Google Cloud's always-free e2-micro.** The other options were Hetzner at about $4–5/month, the cheapest paid option in most comparisons, and Oracle's always-free Arm tier, which was halved in 2026 and reclaims idle VMs.
+
+**Still to decide:** powering the Pi from the wall or the battery bank; whether to build the local fallback page.
 
 ### 11.2 Milestone 7 plan: weather and solar performance
 
@@ -560,6 +567,6 @@ Underperformance (e.g. ratio below its normal band on a clear day, or one array 
 4. ~~**Battery temperature**~~: decided. No real sensor; temperature is hidden.
 5. ~~**Battery bank**~~: decided. 440 Ah LiFePO4.
 6. ~~**Retention**~~: decided. 30 days of 1-second detail, then 1-minute history indefinitely.
-7. ~~**Access**~~: decided. This Mac only for now; mobile access in a later iteration.
+7. ~~**Access**~~: decided. This Mac only for now; mobile access in a later iteration. (Since M6, 2026-12-12: any device on the tailnet, from anywhere.)
 8. **Other docs:** you mentioned adding further decoding docs. Are there any beyond the MATE3 data-logging app note? (The `obpre`/`Open` messages turned out to be MATE3s debug text; see §3.2.)
 9. ~~**Charge controller names**~~: decided. Port 02 "Shop Panels", port 03 "Post Panels".

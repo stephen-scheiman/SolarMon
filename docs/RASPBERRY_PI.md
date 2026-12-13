@@ -31,8 +31,9 @@ python3 -m venv ~/.venvs/solarmon
 
 Install Tailscale on the Pi, the server and your Mac/phone, and sign in to the same
 account (https://tailscale.com/download/linux on the Pi:
-`curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up`).
-The server's Tailscale name (e.g. `solarmon-cloud`) is what the Pi sends to.
+`curl -fsSL https://tailscale.com/install.sh | sh && sudo tailscale up --hostname=solarmon-pi`,
+then open the link it prints and approve the Pi).
+The server's Tailscale name (`solarmon-vm`; see [CLOUD_VM.md](CLOUD_VM.md)) is what the Pi sends to.
 
 ## 4. Configure
 
@@ -53,7 +54,7 @@ On the Pi, create `~/.local/share/solarmon/config.toml`:
 
 ```toml
 [edge]
-server_url = "http://solarmon-cloud:8080"
+server_url = "http://solarmon-vm:8080"
 token = "the-token"
 name = "pi"
 
@@ -91,13 +92,14 @@ Only one machine should poll Modbus. Turn it off on the Mac (`[modbus] enabled =
 and on in the Pi's config, then restart both. Turn the Mac's receiver off too
 (`[udp] enabled = false`).
 
-When the cloud server is running, the Mac's own service can be removed with
-`solarmon service uninstall`.
+Once the cloud server has the history, the Mac's own service can be removed with
+`solarmon service uninstall` (done 2026-12-12).
 
-## Using the Mac as the server for now
+## Using the Mac as the server instead
 
-Until there is a cloud server, the Pi can send to the Mac's SolarMon over the home
-network (this is how it runs since 2026-12-12). In the Mac's config.toml:
+The Pi can also send to the Mac's SolarMon over the home network. That is how it ran on
+2026-12-12 until the cloud server took over, and it is the way back if the VM is ever
+gone. In the Mac's config.toml:
 
 ```toml
 [web]
@@ -107,5 +109,5 @@ tokens = { pi = "the-token" }
 ```
 
 and in the Pi's config, `server_url = "http://<Mac name>.local:8080"` (the `.local` name
-keeps working if the Mac's address changes). Skip Tailscale until the cloud server exists.
-Later, only `server_url` changes.
+keeps working if the Mac's address changes). Tailscale isn't needed for this. Switching
+between the Mac and the VM changes only `server_url`.
