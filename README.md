@@ -7,6 +7,7 @@ Monitors an OutBack solar system through the MATE3s UDP data stream. See [docs/D
 - ✅ M1 decoder and capture, M2 own PostgreSQL database, M3 live dashboard (2026-11-27)
 - ✅ M4 history, energy and events; M5 running as a background service with nightly backups (2026-11-29)
 - 🚧 M6 Raspberry Pi collector and cloud server: live since 2026-12-12. The MATE3s streams to the Pi, which polls Modbus and forwards everything over Tailscale to SolarMon on a free Google Cloud VM ([setup](docs/CLOUD_VM.md)); the Mac is no longer needed. Left: an internet-outage test and cabling the Pi
+- ✅ iPhone app with home- and lock-screen widgets (2026-12-15): battery, power flow, solar, generator and alerts at a glance, over Tailscale ([ios/](ios/README.md))
 - ✅ M7 weather and solar performance (2026-11-30): modeled sunlight, the Davis station and AirLink, and each array judged against its own clear days. A model built from each array's tilt, direction and size waits for those measurements.
 - Modbus recovers within seconds of a network drop, instead of the MATE3s's 2-hour timeout (2026-11-30)
 

@@ -14,6 +14,7 @@ from pathlib import Path
 import uvicorn
 import psycopg
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -28,6 +29,8 @@ def create_app(live: LiveState, tick_s: float = 1.0, db: dict | None = None) -> 
     """`db` is the database connection info for the history screens (None: live view only)."""
     app = FastAPI(title="SolarMon", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    # The phone app polls /api/live over the VM's metered egress; JSON shrinks about 7x
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     @app.middleware("http")
     async def revalidate_static(request, call_next):

@@ -1,0 +1,67 @@
+# Xcode project for the SolarMon iPhone app. SolarMon.xcodeproj is generated from this
+# file; after changing it, run:  brew install xcodegen && cd ios && xcodegen
+name: SolarMon
+options:
+  bundleIdPrefix: io.github.stephen-scheiman
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  xcodeVersion: "27.2"  # so Xcode doesn't offer its settings upgrade again
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    STRING_CATALOG_GENERATE_SYMBOLS: YES
+    # Apple signing team (Xcode > Settings > Accounts). Change it if someone else builds the app.
+    DEVELOPMENT_TEAM: 922FXRJD6T
+    SOLARMON_SERVER: "http://solarmon-vm:8080"
+
+targets:
+  SolarMon:
+    type: application
+    platform: iOS
+    sources: [SolarMon, Shared]
+    dependencies:
+      - target: SolarMonWidget
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.stephen-scheiman.solarmon
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: SolarMon/Info.plist
+      properties:
+        CFBundleDisplayName: SolarMon
+        SolarMonServer: $(SOLARMON_SERVER)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSLocalNetworkUsageDescription: SolarMon reads your solar system's server on the local network.
+        NSAppTransportSecurity: &ats
+          # The server speaks plain HTTP inside the Tailscale network. Allow that for
+          # unqualified names (solarmon-vm), .local, and Tailscale's ts.net names only.
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
+
+  SolarMonWidget:
+    type: app-extension
+    platform: iOS
+    sources: [SolarMonWidget, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.stephen-scheiman.solarmon.widget
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: SolarMonWidget/Info.plist
+      properties:
+        CFBundleDisplayName: SolarMon
+        SolarMonServer: $(SOLARMON_SERVER)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+        NSAppTransportSecurity: *ats

@@ -139,6 +139,12 @@ def test_page_static_and_snapshot(settings):
     assert "soc" in snap["trends"]
 
 
+def test_snapshot_is_gzipped_when_asked(settings):
+    client = TestClient(create_app(live_state(settings, LIVE)))
+    r = client.get("/api/live", headers={"Accept-Encoding": "gzip"})
+    assert r.headers["content-encoding"] == "gzip" and r.json()["battery"]["soc_pct"] == 47
+
+
 def test_websocket_sends_full_view_then_updates(settings):
     client = TestClient(create_app(live_state(settings, LIVE), tick_s=0.01))
     with client.websocket_connect("/ws/live") as ws:

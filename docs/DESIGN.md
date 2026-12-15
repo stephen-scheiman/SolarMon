@@ -270,6 +270,8 @@ Energy totals are average power × the seconds actually captured, so a day with 
 ### 6.1 Approach
 **Decided (2026-11-27): browser-based dashboard**, served by the app at `http://localhost:8080`, on this Mac only for now. Access from phones and tablets on the home network is deferred to a later iteration.
 
+**Update (2026-12-15): iPhone app.** With the server on the cloud VM and the phone on Tailscale, a native SwiftUI app (`ios/`) shows the most important parts on one screen: alerts, battery and power flow, solar today, the generator and recent events. It also has home-screen and lock-screen widgets. It reads the same `/api/live` and `/api/energy` as the dashboard. See §11, M6.
+
 Why the browser rather than a native Python GUI: animated SVG power-flow diagrams, smooth charts and responsive layouts are much easier to make polished in the browser. It also needs no packaging, works from any device in the house, and the Python side stays pure backend. The frontend is a small static app (HTML, CSS, a little JavaScript) with no build step and **no external libraries or CDNs** (it works with no internet connection). Sparklines, flow lines and the M4 history, energy and heat-map charts are all hand-drawn SVG (`static/history.js`); no charting library was needed.
 
 ### 6.2 Screens
@@ -364,6 +366,7 @@ solarmon/
 │   │   ├── weather.py       # /api/weather: station now, today's modeled sunlight vs clear sky
 │   │   └── static/          # index.html, app.css, app.js (live), weather.js (weather strip), history.js (History, Energy, Events)
 │   └── replay.py
+├── ios/                     # iPhone app and widgets (SwiftUI; project.yml → XcodeGen)
 └── tests/
     ├── fixtures/            # live captures + the prototype's August log
     └── test_decoder.py, test_packet.py, test_hub.py, test_config_and_derived.py, test_db.py, test_web.py,
@@ -489,7 +492,12 @@ A Pi Zero 2 W (~$15) was ruled out: Wi-Fi only, the same kind of link that cause
   - **Time zone:** the VM must run on Pacific time. Day partitions, daily totals and the backup time follow the machine's local clock; on UTC the database refused every new batch because "today" overlapped a day already in the Mac's history. The refused batches were set aside, not lost, and went back in once the VM and its database were switched to `America/Los_Angeles`.
   - **Power cuts:** hard-resetting the VM right after setup left the systemd units empty (systemd then treats them as masked) and the database's settings file torn. Unit files, the database settings and the writer's spool are now flushed to disk before they count as written (commit 316b483).
   - **The move:** the Mac's server was stopped so the Pi held its data, the database went across with `pg_dump`/`pg_restore` (58 MB compressed, about 5 minutes to load), then the Pi was pointed at the VM and sent its 1,053 held items within 3 s. Row counts, every daily total and every generator run matched the Mac's, and there is no gap over 5 s in the stream. The Mac's service was then uninstalled; its data stays on the Mac.
-- Left for deployment: an hour-long internet-outage test (the "done when" check), Tailscale on the phone, and cabling the Pi to the shop mesh node (its address changes, so the MATE3s needs the new one and another reboot). Nightly backups sit on the VM's own disk, so copies should go somewhere else too.
+- **iPhone app (2026-12-15):** a SwiftUI app in `ios/` (iOS 17+), with the Xcode project generated from `ios/project.yml` by XcodeGen.
+  - **Screen:** alerts when something needs a look (no data, device errors, a controller offline, SOC under 40 % or 20 %, battery voltage critical or over, a generator start waiting for AC); an SOC ring with watts in or out, time to full or empty and the voltage band; the flow from solar to loads and the generator; solar kWh today per controller, with a 15-minute chart; the generator's status and today's run time, starts and kWh; recent events.
+  - **Widgets:** small and medium home-screen widgets, and circular, rectangular and inline lock-screen widgets.
+  - **Data:** the app polls `/api/live` every 5 s while on screen and `/api/energy?days=1` every minute, and stops in the background. Widgets fetch `/api/live` about every 15 minutes. The server gzips HTTP answers over 1 KB, which cuts `/api/live` from about 31 KB to 4.5 KB, so an hour of the app open costs about 3 MB of the VM's free egress.
+  - **Signing:** it is signed with a free Apple ID, so it has to be run from Xcode again every 7 days.
+- Left for deployment: an hour-long internet-outage test (the "done when" check), and cabling the Pi to the shop mesh node (its address changes, so the MATE3s needs the new one and another reboot). Nightly backups sit on the VM's own disk, so copies should go somewhere else too.
 
 **Decided (2026-12-12): the cloud provider is Google Cloud's always-free e2-micro.** The other options were Hetzner at about $4–5/month, the cheapest paid option in most comparisons, and Oracle's always-free Arm tier, which was halved in 2026 and reclaims idle VMs.
 
